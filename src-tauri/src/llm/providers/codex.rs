@@ -622,6 +622,33 @@ impl LlmProvider for CodexProvider {
             Err(e) => return Ok(Self::fallback(text, e)),
         };
 
+        // Guard billing semantics on every request. If the shared Codex credential
+        // was changed to an API key after Voconly was configured, do not send the
+        // transcript and accidentally incur API billing.
+        let account_type = match timeout(
+            Duration::from_secs(REQUEST_TIMEOUT_SECS),
+            server.account_type(),
+        )
+        .await
+        {
+            Ok(Ok(account_type)) => account_type,
+            Ok(Err(e)) => return Ok(Self::fallback(text, e)),
+            Err(_) => {
+                return Ok(Self::fallback(
+                    text,
+                    "Codex account check timed out".to_string(),
+                ))
+            }
+        };
+
+        if account_type.as_deref() != Some("chatgpt") {
+            return Ok(Self::fallback(
+                text,
+                "Codex is not authenticated with ChatGPT. Sign in with ChatGPT in Voconly before using this provider."
+                    .to_string(),
+            ));
+        }
+
         info!(
             "[Codex] Processing transcript through persistent app-server: {} chars",
             text.chars().count()
