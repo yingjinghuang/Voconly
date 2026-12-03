@@ -384,7 +384,7 @@ export default function ProviderConfigModal({
                 <div className="text-center space-y-2 max-w-sm">
                   <p className="text-sm font-medium text-gray-800">Connect Codex with ChatGPT</p>
                   <p className="text-xs text-gray-500">
-                    Voconly runs Codex in the background. Sign in in your browser; no API key or terminal command is required.
+                    Voconly runs Codex in the background and can reuse the ChatGPT/Codex desktop runtime. Sign in in your browser; no API key or terminal command is required.
                   </p>
                   {testError && <p className="text-xs text-red-600">{testError}</p>}
                 </div>
