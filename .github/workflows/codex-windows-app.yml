@@ -29,6 +29,17 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-voconly-cargo-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'patches/transcribe-cpp-sys-0.1.3/**') }}
+          restore-keys: |
+            ${{ runner.os }}-voconly-cargo-
+
       - name: Install Vulkan SDK
         uses: jakoch/install-vulkan-sdk-action@v1.0.0
         with:

@@ -111,7 +111,7 @@ interface RustAppConfig {
 
 // ============== Rust LLM 类型 ==============
 
-type RustLlmProviderType = 'ollama' | 'openai' | 'deepseek' | 'gemini' | 'custom';
+type RustLlmProviderType = 'ollama' | 'codex' | 'openai' | 'deepseek' | 'gemini' | 'custom';
 
 interface RustLlmProviderConfig {
   providerType: RustLlmProviderType;
