@@ -4,7 +4,9 @@ import type { LlmProviderInstance, ProviderWithConfig } from '../types';
 import {
   checkProviderConnection,
   fetchProviderModels,
+  startCodexChatgptLogin,
 } from '../services/llm';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { createLogger } from '../services/log';
 import Select from './ui/Select';
 
@@ -53,6 +55,7 @@ export default function ProviderConfigModal({
     existingInstance?.defaultModel ? [existingInstance.defaultModel] : []
   );
   const [saving, setSaving] = useState(false);
+  const [codexLoggingIn, setCodexLoggingIn] = useState(false);
 
   // API key validation error
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
@@ -192,6 +195,46 @@ export default function ProviderConfigModal({
     }
   };
 
+  // Start Codex's browser-based ChatGPT login and poll until the app-server
+  // observes the authenticated account. No terminal interaction is required.
+  const handleCodexLogin = async () => {
+    setCodexLoggingIn(true);
+    setTestResult(null);
+    setTestError(null);
+
+    try {
+      const authUrl = await startCodexChatgptLogin();
+      await openUrl(authUrl);
+
+      // The OAuth callback is handled by Codex app-server. Poll its account state
+      // for up to one minute so the modal updates automatically after browser login.
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        try {
+          const result = await checkProviderConnection(meta.id, meta.baseUrl, undefined);
+          if (result.available) {
+            setTestResult('success');
+            setAvailableModels(result.models || []);
+            if (!selectedModel && result.models?.[0]) {
+              setSelectedModel(result.models[0]);
+            }
+            return;
+          }
+        } catch {
+          // Login may still be in progress; continue polling.
+        }
+      }
+
+      setTestResult('error');
+      setTestError('ChatGPT sign-in is still pending. Complete it in your browser, then retry.');
+    } catch (err) {
+      setTestResult('error');
+      setTestError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCodexLoggingIn(false);
+    }
+  };
+
   // Refresh model list (for already configured providers)
   const handleRefreshModels = async () => {
     if (!isOllama && !isCodex && !apiKey.trim()) return;
@@ -308,7 +351,7 @@ export default function ProviderConfigModal({
             {(testing || autoConnecting) && !testResult && (
               <div className="flex flex-col items-center justify-center py-8 space-y-3">
                 <div className="w-10 h-10 border-4 border-gray-200 border-t-gray-600 rounded-full animate-spin"></div>
-                <p className="text-sm text-gray-600">{isCodex ? 'Checking local Codex CLI…' : t('provider.connectingToOllama')}</p>
+                <p className="text-sm text-gray-600">{isCodex ? 'Starting Codex…' : t('provider.connectingToOllama')}</p>
               </div>
             )}
 
@@ -329,6 +372,38 @@ export default function ProviderConfigModal({
                 >
                   {t('provider.retryConnect')}
                 </button>
+              </div>
+            )}
+
+            {/* Codex login / connection recovery */}
+            {isCodex && testResult === 'error' && !testing && !autoConnecting && (
+              <div className="flex flex-col items-center justify-center py-6 space-y-4">
+                <div className="w-10 h-10 rounded-xl bg-gray-100 flex items-center justify-center text-xl">
+                  {meta.icon}
+                </div>
+                <div className="text-center space-y-2 max-w-sm">
+                  <p className="text-sm font-medium text-gray-800">Connect Codex with ChatGPT</p>
+                  <p className="text-xs text-gray-500">
+                    Voconly runs Codex in the background. Sign in in your browser; no API key or terminal command is required.
+                  </p>
+                  {testError && <p className="text-xs text-red-600">{testError}</p>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleCodexLogin}
+                    disabled={codexLoggingIn}
+                    className="px-4 py-2 bg-gray-900 text-white text-sm font-medium rounded-lg hover:bg-gray-800 disabled:opacity-50"
+                  >
+                    {codexLoggingIn ? 'Waiting for sign-in…' : 'Sign in with ChatGPT'}
+                  </button>
+                  <button
+                    onClick={handleConnect}
+                    disabled={codexLoggingIn}
+                    className="px-4 py-2 text-sm font-medium text-gray-700 border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-50"
+                  >
+                    Retry
+                  </button>
+                </div>
               </div>
             )}
 
@@ -437,7 +512,7 @@ export default function ProviderConfigModal({
             )}
 
             {/* Connection error for non-Ollama providers */}
-            {!isOllama && testResult === 'error' && (
+            {!isOllama && !isCodex && testResult === 'error' && (
               <div className="flex items-center gap-2 p-3 rounded-lg bg-red-50">
                 <svg className="w-5 h-5 text-red-600" fill="currentColor" viewBox="0 0 20 20">
                   <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
