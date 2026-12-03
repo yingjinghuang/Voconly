@@ -252,7 +252,7 @@ export interface HistoryRecord {
 // ============== LLM 类型 ==============
 
 // LLM Provider 类型
-export type LlmProviderType = 'ollama' | 'openai' | 'deepseek' | 'gemini' | 'custom';
+export type LlmProviderType = 'ollama' | 'codex' | 'openai' | 'deepseek' | 'gemini' | 'custom';
 
 // 认证类型
 export type AuthType = 'bearer' | 'x_api_key' | 'none';
