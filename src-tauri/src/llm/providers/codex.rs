@@ -147,14 +147,15 @@ impl LlmProvider for CodexProvider {
 
         let mut command = Self::command();
         command
+            .args(["--ask-for-approval", "never"])
             .arg("exec")
             .args([
                 "--sandbox",
                 "read-only",
-                "--ask-for-approval",
-                "never",
                 "--ephemeral",
                 "--skip-git-repo-check",
+                "--ignore-user-config",
+                "--ignore-rules",
                 "--color",
                 "never",
                 "--config",
