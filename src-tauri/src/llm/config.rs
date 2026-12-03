@@ -103,7 +103,7 @@ pub fn get_provider_meta_list() -> Vec<ProviderMeta> {
             requires_api_key: false,
             auth_type: AuthType::None,
             popular: true,
-            description: "Use the locally installed Codex CLI and your existing ChatGPT login".to_string(),
+            description: "Use Codex with your ChatGPT account through a local background runtime".to_string(),
         },
         ProviderMeta {
             id: "openai".to_string(),
