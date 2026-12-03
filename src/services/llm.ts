@@ -355,6 +355,7 @@ export default {
   deleteProviderConfig,
   fetchProviderModels,
   checkProviderConnection,
+  startCodexChatgptLogin,
   // Provider model cache
   getCachedProviderModels,
   refreshProviderModels,
