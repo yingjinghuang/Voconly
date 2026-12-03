@@ -204,11 +204,15 @@ impl CodexAppServer {
         self.read_message().await
     }
 
-    async fn account_signed_in(&mut self) -> Result<bool, String> {
+    async fn account_type(&mut self) -> Result<Option<String>, String> {
         let result = self
             .request("account/read", json!({ "refreshToken": false }))
             .await?;
-        Ok(!result.get("account").unwrap_or(&Value::Null).is_null())
+
+        Ok(result
+            .pointer("/account/type")
+            .and_then(Value::as_str)
+            .map(str::to_string))
     }
 
     async fn list_models(&mut self) -> Result<Vec<String>, String> {
@@ -569,17 +573,24 @@ impl LlmProvider for CodexProvider {
         let mut slot = app_server_slot().lock().await;
         let server = Self::ensure_server(&mut slot).await?;
 
-        let signed_in = timeout(
+        let account_type = timeout(
             Duration::from_secs(REQUEST_TIMEOUT_SECS),
-            server.account_signed_in(),
+            server.account_type(),
         )
         .await
         .map_err(|_| "Codex account check timed out".to_string())??;
 
-        if signed_in {
-            Ok(true)
-        } else {
-            Err("Codex is ready but no ChatGPT account is signed in".to_string())
+        match account_type.as_deref() {
+            Some("chatgpt") => Ok(true),
+            Some("apiKey") => Err(
+                "Codex is currently authenticated with an API key. Sign in with ChatGPT in Voconly to use your ChatGPT plan instead."
+                    .to_string(),
+            ),
+            Some(other) => Err(format!(
+                "Codex is authenticated with '{}' rather than ChatGPT. Sign in with ChatGPT in Voconly.",
+                other
+            )),
+            None => Err("Codex is ready but no ChatGPT account is signed in".to_string()),
         }
     }
 
