@@ -887,6 +887,14 @@ pub fn save_llm_prompt_presets(
     Ok(presets)
 }
 
+/// Start the official ChatGPT browser sign-in flow for the Codex app-server.
+/// Returns the authorization URL for the frontend to open in the user's browser.
+#[tauri::command]
+pub async fn codex_start_chatgpt_login() -> Result<String, String> {
+    info!("[Codex] Starting ChatGPT browser login");
+    crate::llm::start_chatgpt_login().await
+}
+
 // ============== Provider 管理命令 ==============
 
 /// Provider 列表响应（包含配置状态）
