@@ -403,16 +403,72 @@ impl CodexProvider {
 
     #[cfg(target_os = "windows")]
     fn command() -> Command {
-        // npm/global installations on Windows commonly expose codex.cmd.
+        // Prefer an explicitly configured or GUI-installed Codex runtime so users do
+        // not need a separate CLI setup. The current desktop app commonly relocates
+        // its executable under %LOCALAPPDATA%\\OpenAI\\Codex\\bin.
+        if let Some(explicit) = std::env::var_os("CODEX_CLI_PATH") {
+            let path = PathBuf::from(explicit);
+            if path.is_file() {
+                return Command::new(path);
+            }
+        }
+
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let local = PathBuf::from(local_app_data);
+
+            let standalone = local
+                .join("Programs")
+                .join("OpenAI")
+                .join("Codex")
+                .join("bin")
+                .join("codex.exe");
+            if standalone.is_file() {
+                return Command::new(standalone);
+            }
+
+            let runtime_root = local.join("OpenAI").join("Codex").join("bin");
+            if let Ok(entries) = std::fs::read_dir(runtime_root) {
+                let mut candidates: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|entry| entry.path().join("codex.exe"))
+                    .filter(|path| path.is_file())
+                    .collect();
+
+                // Prefer the newest relocated runtime when several app versions exist.
+                candidates.sort_by_key(|path| {
+                    std::fs::metadata(path)
+                        .and_then(|metadata| metadata.modified())
+                        .ok()
+                });
+                if let Some(path) = candidates.pop() {
+                    return Command::new(path);
+                }
+            }
+        }
+
+        // Last resort: resolve an existing Codex installation from PATH.
         let mut command = Command::new("cmd");
         command.args(["/C", "codex"]);
         command
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     fn command() -> Command {
-        // GUI apps on macOS do not always inherit the user's shell PATH.
+        if let Some(explicit) = std::env::var_os("CODEX_CLI_PATH") {
+            let path = PathBuf::from(explicit);
+            if path.is_file() {
+                return Command::new(path);
+            }
+        }
+
+        // Prefer binaries bundled by the current ChatGPT/Codex desktop apps before
+        // looking at shell package managers. GUI apps do not always inherit PATH.
         let mut candidates = vec![
+            PathBuf::from(
+                "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+            ),
+            PathBuf::from("/Applications/ChatGPT.app/Contents/Resources/codex"),
+            PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"),
             PathBuf::from("/opt/homebrew/bin/codex"),
             PathBuf::from("/usr/local/bin/codex"),
         ];
@@ -436,6 +492,17 @@ impl CodexProvider {
             .unwrap_or_else(|| PathBuf::from("codex"));
 
         Command::new(program)
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    fn command() -> Command {
+        if let Some(explicit) = std::env::var_os("CODEX_CLI_PATH") {
+            let path = PathBuf::from(explicit);
+            if path.is_file() {
+                return Command::new(path);
+            }
+        }
+        Command::new("codex")
     }
 
     async fn ensure_server(
