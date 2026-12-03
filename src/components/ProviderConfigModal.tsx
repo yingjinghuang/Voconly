@@ -25,13 +25,14 @@ export default function ProviderConfigModal({
   const meta = provider.meta;
   const existingInstance = provider.instance;
   const isOllama = meta.id === 'ollama';
+  const isCodex = meta.id === 'codex';
 
   // 是否已配置
   // - ollama: 只需要有 defaultModel（不需要 apiKey，因为是本地部署）
   // - 其他云端 provider: 需要有 apiKey 和 defaultModel
-  const isConfigured = isOllama
+  const isConfigured = (isOllama || isCodex)
     ? !!existingInstance?.defaultModel
-    : (existingInstance?.apiKey && existingInstance?.defaultModel);
+    : !!(existingInstance?.apiKey && existingInstance?.defaultModel);
 
   // Form state
   const [apiKey, setApiKey] = useState(existingInstance?.apiKey || '');
@@ -70,30 +71,30 @@ export default function ProviderConfigModal({
     if (isConfigured) {
       loadModelsFromProvider();
     }
-  }, [isConfigured, isOllama]);
+  }, [isConfigured, isOllama, isCodex]);
 
-  // 对于 Ollama，首次进入时自动尝试连接
+  // 对于无需 API key 的本地 Provider，首次进入时自动尝试连接
   useEffect(() => {
-    if (isOllama && !isConfigured && !testResult && !autoConnecting) {
+    if ((isOllama || isCodex) && !isConfigured && !testResult && !autoConnecting) {
       // 自动尝试连接
       setAutoConnecting(true);
       handleConnect().finally(() => {
         setAutoConnecting(false);
       });
     }
-  }, [isOllama, isConfigured, testResult, autoConnecting]);
+  }, [isOllama, isCodex, isConfigured, testResult, autoConnecting]);
 
   // 从 Provider 加载模型列表
   const loadModelsFromProvider = async () => {
-    // ollama 不需要 apiKey（本地部署），其他 provider 需要
-    if (!isOllama && !existingInstance?.apiKey) return;
+    // Ollama/Codex 不需要 apiKey，其他 provider 需要
+    if (!isOllama && !isCodex && !existingInstance?.apiKey) return;
 
     setTesting(true);
     try {
       const models = await fetchProviderModels(
         meta.id,
         meta.baseUrl,
-        isOllama ? undefined : existingInstance?.apiKey
+        (isOllama || isCodex) ? undefined : existingInstance?.apiKey
       );
       if (models && models.length > 0) {
         setAvailableModels(models);
@@ -193,7 +194,7 @@ export default function ProviderConfigModal({
 
   // Refresh model list (for already configured providers)
   const handleRefreshModels = async () => {
-    if (!apiKey.trim()) return;
+    if (!isOllama && !isCodex && !apiKey.trim()) return;
     await loadModelsFromProvider();
   };
 
@@ -307,7 +308,7 @@ export default function ProviderConfigModal({
             {(testing || autoConnecting) && !testResult && (
               <div className="flex flex-col items-center justify-center py-8 space-y-3">
                 <div className="w-10 h-10 border-4 border-gray-200 border-t-gray-600 rounded-full animate-spin"></div>
-                <p className="text-sm text-gray-600">{t('provider.connectingToOllama')}</p>
+                <p className="text-sm text-gray-600">{isCodex ? 'Checking local Codex CLI…' : t('provider.connectingToOllama')}</p>
               </div>
             )}
 
