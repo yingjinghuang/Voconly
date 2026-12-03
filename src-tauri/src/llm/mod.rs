@@ -15,7 +15,7 @@ pub use config::{
 pub use progress::LlmProgressEvent;
 pub use provider::{LlmProvider, LlmResponse};
 pub use provider_models_cache::ProviderModelsCache;
-pub use providers::OpenAiCompatibleProvider;
+pub use providers::{CodexProvider, OpenAiCompatibleProvider};
 pub use utils::{empty_to_none, migrate_prompt};
 
 use std::sync::Arc;
@@ -70,8 +70,11 @@ impl LlmService {
         meta: ProviderMeta,
         instance: LlmProviderInstance,
     ) -> Result<Self, String> {
-        let provider: Arc<dyn LlmProvider> =
-            Arc::new(OpenAiCompatibleProvider::new(meta, instance));
+        let provider: Arc<dyn LlmProvider> = if meta.id == "codex" {
+            Arc::new(CodexProvider::new())
+        } else {
+            Arc::new(OpenAiCompatibleProvider::new(meta, instance))
+        };
         Ok(Self { provider, config })
     }
 
