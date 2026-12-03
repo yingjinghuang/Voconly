@@ -95,6 +95,17 @@ pub fn get_provider_meta_list() -> Vec<ProviderMeta> {
                 .to_string(),
         },
         ProviderMeta {
+            id: "codex".to_string(),
+            label: "Codex".to_string(),
+            icon: "⌨️".to_string(),
+            base_url: "".to_string(),
+            allow_base_url_edit: false,
+            requires_api_key: false,
+            auth_type: AuthType::None,
+            popular: true,
+            description: "Use the locally installed Codex CLI and your existing ChatGPT login".to_string(),
+        },
+        ProviderMeta {
             id: "openai".to_string(),
             label: "OpenAI".to_string(),
             icon: "🟢".to_string(),
