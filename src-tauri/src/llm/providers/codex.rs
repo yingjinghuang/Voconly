@@ -40,7 +40,33 @@ impl CodexProvider {
 
     #[cfg(not(target_os = "windows"))]
     fn command() -> Command {
-        Command::new("codex")
+        // GUI apps on macOS do not always inherit the user's shell PATH.
+        // Check common Codex install locations before falling back to PATH lookup.
+        let mut candidates = vec![
+            PathBuf::from("/opt/homebrew/bin/codex"),
+            PathBuf::from("/usr/local/bin/codex"),
+        ];
+
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local/bin/codex"));
+            candidates.push(home.join(".volta/bin/codex"));
+            candidates.push(home.join(".bun/bin/codex"));
+            candidates.push(home.join(".npm-global/bin/codex"));
+
+            // nvm installs global npm binaries inside a version-specific directory.
+            if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+                for entry in entries.flatten() {
+                    candidates.push(entry.path().join("bin/codex"));
+                }
+            }
+        }
+
+        let program = candidates
+            .into_iter()
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| PathBuf::from("codex"));
+
+        Command::new(program)
     }
 
     fn fallback(text: &str, message: impl Into<String>) -> LlmResponse {
@@ -160,6 +186,12 @@ impl LlmProvider for CodexProvider {
                 "never",
                 "--config",
                 "model_reasoning_effort=low",
+                "--config",
+                "web_search=disabled",
+                "--config",
+                "agents.enabled=false",
+                "--config",
+                "personality=none",
             ]);
 
         let model = config.provider.model.trim();
