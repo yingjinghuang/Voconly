@@ -37,8 +37,14 @@ const HARD_THRESHOLD_SECS: f64 = 15.0;
 // ============================================================================
 
 /// Partial 识别触发间隔（样本数）
-/// 4000 样本 @ 16kHz = 0.25 秒
+/// 4000 样本 @ 16kHz = 0.25 秒。
+/// Batch 模型（例如 Qwen3-ASR）不应在录音过程中按这个频率反复跑完整识别；
+/// 否则单 Worker 会被旧 Partial 占满，录音结束后 Final 还要排队等待。
 const PARTIAL_INTERVAL_SAMPLES: usize = 4000;
+
+/// Batch 模型的实时 Partial 预览。
+/// 关闭后仍保留 VAD 停顿 Final 与录音结束 Final，但不再每 250ms 重跑整段 ASR。
+const ENABLE_BATCH_PARTIAL_PREVIEW: bool = false;
 
 /// 最大并行识别任务数
 /// 单 Worker 模式：避免多线程竞争 Session 锁
@@ -774,7 +780,10 @@ fn run_consumer(
                         total_samples_processed += added_len;
 
                         // ===== Partial/Final: Partial 识别触发 =====
-                        if speech_started && total_samples_processed >= next_partial_sample {
+                        if ENABLE_BATCH_PARTIAL_PREVIEW
+                            && speech_started
+                            && total_samples_processed >= next_partial_sample
+                        {
                             log::debug!("[Partial/Final] Partial trigger condition met: total_samples={}, next_partial={}",
                                 total_samples_processed, next_partial_sample);
 
