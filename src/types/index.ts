@@ -192,6 +192,7 @@ export interface FloatPanelState {
   device?: 'CPU' | 'GPU';
   audioDuration?: number;
   isTranscribing?: boolean;
+  processingPhase?: 'asr' | 'polishing';
   // LLM 进度相关信息
   llmModelId?: string;
   hasLlmProfile?: boolean;

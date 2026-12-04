@@ -48,13 +48,18 @@ function mapLlmError(error: string): string {
 
   // 请求超时
   if (lowerError.includes('timeout') ||
-      lowerError.includes('etimedout')) {
+      lowerError.includes('timed out') ||
+      lowerError.includes('etimedout') ||
+      error.includes('超时')) {
     return 'llmErrorTimeout';
   }
 
   // 认证失败
   if (lowerError.includes('api key') ||
       lowerError.includes('authentication') ||
+      lowerError.includes('sign in') ||
+      lowerError.includes('sign-in') ||
+      lowerError.includes('not signed') ||
       lowerError.includes('unauthorized')) {
     return 'llmErrorAuth';
   }
@@ -79,6 +84,7 @@ interface FloatPanelState {
   device?: 'CPU' | 'GPU';
   audioDuration?: number;
   isTranscribing?: boolean;
+  processingPhase?: 'asr' | 'polishing';
   // LLM 进度相关字段
   llmModelId?: string;
   hasLlmProfile?: boolean;
@@ -99,7 +105,7 @@ interface AudioBufferStatus {
 }
 
 // Get status display config
-function getStatusConfig(status: RecorderStatus, t: (key: string) => string, skipLlm?: boolean, isBuffered?: boolean): { text: string; dotClass: string } {
+function getStatusConfig(status: RecorderStatus, t: (key: string) => string, skipLlm?: boolean, isBuffered?: boolean, processingPhase?: FloatPanelState['processingPhase']): { text: string; dotClass: string } {
   // 缓存状态优先级最高，但只在录音状态(recording)时显示
   // 一旦进入转录(transcribing)或输入(typing)状态，显示对应的状态
   if (isBuffered && status === 'recording') {
@@ -112,6 +118,9 @@ function getStatusConfig(status: RecorderStatus, t: (key: string) => string, ski
       // 如果双击跳过 LLM，显示"识别中（跳过LLM）"
       if (skipLlm) {
         return { text: t('transcribe.status.transcribingSkipLlm'), dotClass: 'transcribing' };
+      }
+      if (processingPhase === 'polishing') {
+        return { text: t('transcribe.status.polishing'), dotClass: 'transcribing' };
       }
       return { text: t('transcribe.status.transcribing'), dotClass: 'transcribing' };
     case 'typing':
@@ -1511,7 +1520,7 @@ export default function FloatPanelApp() {
     return null;
   }
 
-  const statusConfig = getStatusConfig(state.status, t, state.skipLlm, isAudioBuffered);
+  const statusConfig = getStatusConfig(state.status, t, state.skipLlm, isAudioBuffered, state.processingPhase);
   const showWaveform = state.status === 'recording';
   const waveformActive = voiceDetected && state.status === 'recording';
   const showProgress = state.status === 'transcribing';

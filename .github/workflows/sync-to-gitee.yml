@@ -9,6 +9,8 @@ on:
 
 jobs:
   sync:
+    # Fork releases must not push branches or tags into the upstream mirror.
+    if: github.repository == 'xinkyle/Voconly'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

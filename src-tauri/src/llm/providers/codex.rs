@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio::time::timeout;
 
 use super::super::config::LlmConfig;
@@ -22,13 +22,149 @@ use super::super::migrate_prompt;
 use super::super::provider::{LlmProvider, LlmResponse};
 
 const REQUEST_TIMEOUT_SECS: u64 = 10;
-const PROCESS_TIMEOUT_SECS: u64 = 20;
+const LOCK_TIMEOUT_SECS: u64 = 3;
+// Includes startup and the account check, not just model generation.
+const PROCESS_TIMEOUT_SECS: u64 = 45;
 const DEFAULT_MODEL: &str = "default";
 
 static APP_SERVER: OnceLock<Mutex<Option<CodexAppServer>>> = OnceLock::new();
 
 fn app_server_slot() -> &'static Mutex<Option<CodexAppServer>> {
     APP_SERVER.get_or_init(|| Mutex::new(None))
+}
+
+/// A cancelled read can leave a partial JSON line on the stdio stream. Only a
+/// completed operation may put the server back into the shared pool. Dropping
+/// this lease on timeout, error, or caller cancellation also drops the child,
+/// whose kill_on_drop flag prevents a stale turn from blocking later dictation.
+struct ServerLease<'a> {
+    slot: MutexGuard<'a, Option<CodexAppServer>>,
+    reusable: bool,
+}
+
+impl Drop for ServerLease<'_> {
+    fn drop(&mut self) {
+        if !self.reusable {
+            self.slot.take();
+        }
+    }
+}
+
+async fn lease_server() -> Result<ServerLease<'static>, String> {
+    let slot = timeout(
+        Duration::from_secs(LOCK_TIMEOUT_SECS),
+        app_server_slot().lock(),
+    )
+    .await
+    .map_err(|_| "Codex is busy with another request. Please try again.".to_string())?;
+    Ok(ServerLease {
+        slot,
+        reusable: false,
+    })
+}
+
+fn is_response_for(message: &Value, id: u64) -> bool {
+    message.get("method").is_none()
+        && message.get("id").and_then(Value::as_u64) == Some(id)
+        && (message.get("result").is_some() || message.get("error").is_some())
+}
+
+fn unsupported_request_reply(message: &Value) -> Option<Value> {
+    let id = message.get("id")?;
+    let method = message.get("method")?.as_str()?;
+    Some(json!({
+        "id": id,
+        "error": {
+            "code": -32601,
+            "message": format!("Voconly cannot handle interactive request {} during text polishing", method)
+        }
+    }))
+}
+
+fn event_matches_turn(params: &Value, thread_id: &str, turn_id: &str) -> bool {
+    params.get("threadId").and_then(Value::as_str) == Some(thread_id)
+        && params
+            .get("turnId")
+            .or_else(|| params.pointer("/turn/id"))
+            .and_then(Value::as_str)
+            == Some(turn_id)
+}
+
+#[derive(Default)]
+struct AgentText {
+    id: String,
+    text: String,
+    phase: Option<String>,
+}
+
+#[derive(Default)]
+struct TurnOutput {
+    messages: Vec<AgentText>,
+}
+
+impl TurnOutput {
+    fn message_mut(&mut self, id: &str) -> &mut AgentText {
+        let index = self.messages.iter().position(|message| message.id == id);
+        let index = index.unwrap_or_else(|| {
+            self.messages.push(AgentText {
+                id: id.to_string(),
+                ..AgentText::default()
+            });
+            self.messages.len() - 1
+        });
+        &mut self.messages[index]
+    }
+
+    fn append_delta(&mut self, params: &Value) {
+        if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+            let id = params.get("itemId").and_then(Value::as_str).unwrap_or("");
+            self.message_mut(id).text.push_str(delta);
+        }
+    }
+
+    fn complete_item(&mut self, item: &Value) {
+        // Never mistake the user input, a plan, or a tool result for polished text.
+        if item.get("type").and_then(Value::as_str) != Some("agentMessage") {
+            return;
+        }
+        let Some(text) = item.get("text").and_then(Value::as_str) else {
+            return;
+        };
+        let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+        let message = self.message_mut(id);
+        // item/completed is authoritative, including when a delta was missed.
+        message.text = text.to_string();
+        message.phase = item
+            .get("phase")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+    }
+
+    fn finish(&self) -> Result<String, String> {
+        let has_final = self
+            .messages
+            .iter()
+            .any(|message| message.phase.as_deref() == Some("final_answer"));
+        let output = self
+            .messages
+            .iter()
+            .filter(|message| {
+                if has_final {
+                    message.phase.as_deref() == Some("final_answer")
+                } else {
+                    message.phase.as_deref() != Some("commentary")
+                }
+            })
+            .map(|message| message.text.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if output.is_empty() {
+            Err("Codex completed without returning text".to_string())
+        } else {
+            Ok(output)
+        }
+    }
 }
 
 struct CodexAppServer {
@@ -115,10 +251,6 @@ impl CodexAppServer {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    async fn stop(&mut self) {
-        let _ = self.child.kill().await;
-    }
-
     async fn write_message(&mut self, message: &Value) -> Result<(), String> {
         let mut line = serde_json::to_vec(message)
             .map_err(|e| format!("Failed to encode Codex RPC message: {}", e))?;
@@ -151,15 +283,39 @@ impl CodexAppServer {
             }
 
             match serde_json::from_str::<Value>(trimmed) {
-                Ok(value) => return Ok(value),
+                Ok(value) => {
+                    // JSON-RPC is bidirectional: a server request can have the
+                    // same id as our pending request. Reject interaction rather
+                    // than waiting indefinitely or accidentally approving a tool.
+                    if let Some(reply) = unsupported_request_reply(&value) {
+                        self.write_message(&reply).await?;
+                        return Err(format!(
+                            "Codex requested an unsupported interaction ({}). Please use text-only polishing.",
+                            value.get("method").and_then(Value::as_str).unwrap_or("unknown")
+                        ));
+                    }
+                    return Ok(value);
+                }
                 Err(e) => {
-                    warn!("[Codex] Ignoring malformed app-server line: {} ({})", trimmed, e);
+                    warn!(
+                        "[Codex] Ignoring malformed app-server line: {} ({})",
+                        trimmed, e
+                    );
                 }
             }
         }
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        timeout(
+            Duration::from_secs(REQUEST_TIMEOUT_SECS),
+            self.request_inner(method, params),
+        )
+        .await
+        .map_err(|_| format!("Codex {} timed out", method))?
+    }
+
+    async fn request_inner(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
 
@@ -172,7 +328,7 @@ impl CodexAppServer {
 
         loop {
             let message = self.read_message().await?;
-            if message.get("id").and_then(Value::as_u64) == Some(id) {
+            if is_response_for(&message, id) {
                 if let Some(error) = message.get("error") {
                     let detail = error
                         .get("message")
@@ -284,9 +440,21 @@ impl CodexAppServer {
             "cwd".to_string(),
             Value::String(runtime_dir.to_string_lossy().to_string()),
         );
-        thread_params.insert("approvalPolicy".to_string(), Value::String("never".to_string()));
-        thread_params.insert("sandbox".to_string(), Value::String("read-only".to_string()));
+        thread_params.insert(
+            "approvalPolicy".to_string(),
+            Value::String("never".to_string()),
+        );
+        thread_params.insert(
+            "sandbox".to_string(),
+            Value::String("read-only".to_string()),
+        );
         thread_params.insert("ephemeral".to_string(), Value::Bool(true));
+        // A user may have another provider configured in their Codex CLI. The
+        // ChatGPT account check must also apply to the provider used by this turn.
+        thread_params.insert(
+            "modelProvider".to_string(),
+            Value::String("openai".to_string()),
+        );
         thread_params.insert(
             "serviceName".to_string(),
             Value::String("voconly".to_string()),
@@ -323,52 +491,30 @@ impl CodexAppServer {
         let turn_id = turn_result
             .pointer("/turn/id")
             .and_then(Value::as_str)
-            .map(str::to_string);
+            .ok_or_else(|| "Codex turn/start returned no turn id".to_string())?
+            .to_string();
 
-        let mut output = String::new();
+        let mut output = TurnOutput::default();
 
         loop {
             let event = self.next_event().await?;
             let method = event.get("method").and_then(Value::as_str).unwrap_or("");
             let params = event.get("params").unwrap_or(&Value::Null);
 
+            if !event_matches_turn(params, &thread_id, &turn_id) {
+                continue;
+            }
+
             match method {
                 "item/agentMessage/delta" => {
-                    if params.get("threadId").and_then(Value::as_str) != Some(thread_id.as_str()) {
-                        continue;
-                    }
-                    if let Some(ref expected_turn) = turn_id {
-                        if params.get("turnId").and_then(Value::as_str)
-                            != Some(expected_turn.as_str())
-                        {
-                            continue;
-                        }
-                    }
-                    if let Some(delta) = params.get("delta").and_then(Value::as_str) {
-                        output.push_str(delta);
-                    }
+                    output.append_delta(params);
                 }
                 "item/completed" => {
-                    // Deltas are the primary stream. This is a compatibility fallback for
-                    // servers/paths that only expose the final agent message item.
-                    if output.is_empty()
-                        && params.get("threadId").and_then(Value::as_str)
-                            == Some(thread_id.as_str())
-                    {
-                        if let Some(text) = params
-                            .pointer("/item/text")
-                            .and_then(Value::as_str)
-                            .or_else(|| params.pointer("/item/payload/text").and_then(Value::as_str))
-                        {
-                            output = text.to_string();
-                        }
+                    if let Some(item) = params.get("item") {
+                        output.complete_item(item);
                     }
                 }
                 "turn/completed" => {
-                    if params.get("threadId").and_then(Value::as_str) != Some(thread_id.as_str()) {
-                        continue;
-                    }
-
                     let status = params
                         .pointer("/turn/status")
                         .and_then(Value::as_str)
@@ -382,11 +528,19 @@ impl CodexAppServer {
                         return Err(error.to_string());
                     }
 
-                    let result = output.trim().to_string();
-                    if result.is_empty() {
-                        return Err("Codex completed without returning text".to_string());
+                    if let Some(items) = params.pointer("/turn/items").and_then(Value::as_array) {
+                        for item in items {
+                            output.complete_item(item);
+                        }
                     }
-                    return Ok(result);
+                    return output.finish();
+                }
+                "error" if params.get("willRetry").and_then(Value::as_bool) != Some(true) => {
+                    return Err(params
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Codex could not finish text polishing")
+                        .to_string());
                 }
                 _ => {}
             }
@@ -463,7 +617,8 @@ impl CodexProvider {
 
         // Last resort: resolve an existing Codex installation from PATH.
         let mut command = Self::hidden_windows_command("cmd");
-        command.args(["/C", "codex"]);
+        // /D prevents cmd AutoRun scripts from hijacking the stdio protocol.
+        command.args(["/D", "/C", "codex"]);
         command
     }
 
@@ -472,7 +627,7 @@ impl CodexProvider {
         if let Some(explicit) = std::env::var_os("CODEX_CLI_PATH") {
             let path = PathBuf::from(explicit);
             if path.is_file() {
-                return Self::hidden_windows_command(path);
+                return Command::new(path);
             }
         }
 
@@ -517,7 +672,7 @@ impl CodexProvider {
         if let Some(explicit) = std::env::var_os("CODEX_CLI_PATH") {
             let path = PathBuf::from(explicit);
             if path.is_file() {
-                return Self::hidden_windows_command(path);
+                return Command::new(path);
             }
         }
         Command::new("codex")
@@ -557,7 +712,9 @@ Transformation instruction:\n{}",
         let message = message.into();
         warn!("[Codex] Falling back to raw transcript: {}", message);
         LlmResponse {
-            success: true,
+            // success describes polishing, not whether a transcript exists. The
+            // UI's failure path preserves the raw text and shows this reason.
+            success: false,
             text: text.to_string(),
             error: Some(message),
             tokens_used: None,
@@ -568,28 +725,29 @@ Transformation instruction:\n{}",
 /// Starts the official ChatGPT browser login flow through the persistent
 /// app-server and returns the authorization URL for the GUI to open.
 pub async fn start_chatgpt_login() -> Result<String, String> {
-    let mut slot = app_server_slot().lock().await;
-    let server = CodexProvider::ensure_server(&mut slot).await?;
-    timeout(
-        Duration::from_secs(REQUEST_TIMEOUT_SECS),
-        server.start_chatgpt_login(),
-    )
+    let mut lease = lease_server().await?;
+    let result = timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), async {
+        let server = CodexProvider::ensure_server(&mut lease.slot).await?;
+        server.start_chatgpt_login().await
+    })
     .await
-    .map_err(|_| "Starting ChatGPT sign-in timed out".to_string())?
+    .map_err(|_| "Starting ChatGPT sign-in timed out".to_string())?;
+    lease.reusable = result.is_ok();
+    result
 }
 
 #[async_trait]
 impl LlmProvider for CodexProvider {
     async fn health_check(&self) -> Result<bool, String> {
-        let mut slot = app_server_slot().lock().await;
-        let server = Self::ensure_server(&mut slot).await?;
-
-        let account_type = timeout(
-            Duration::from_secs(REQUEST_TIMEOUT_SECS),
-            server.account_type(),
-        )
+        let mut lease = lease_server().await?;
+        let result = timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), async {
+            let server = Self::ensure_server(&mut lease.slot).await?;
+            server.account_type().await
+        })
         .await
-        .map_err(|_| "Codex account check timed out".to_string())??;
+        .map_err(|_| "Codex account check timed out".to_string())?;
+        lease.reusable = result.is_ok();
+        let account_type = result?;
 
         match account_type.as_deref() {
             Some("chatgpt") => Ok(true),
@@ -606,14 +764,15 @@ impl LlmProvider for CodexProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<String>, String> {
-        let mut slot = app_server_slot().lock().await;
-        let server = Self::ensure_server(&mut slot).await?;
-        timeout(
-            Duration::from_secs(REQUEST_TIMEOUT_SECS),
-            server.list_models(),
-        )
+        let mut lease = lease_server().await?;
+        let result = timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), async {
+            let server = Self::ensure_server(&mut lease.slot).await?;
+            server.list_models().await
+        })
         .await
-        .map_err(|_| "Codex model discovery timed out".to_string())?
+        .map_err(|_| "Codex model discovery timed out".to_string())?;
+        lease.reusable = result.is_ok();
+        result
     }
 
     async fn process_text(&self, text: &str, config: &LlmConfig) -> Result<LlmResponse, String> {
@@ -627,53 +786,39 @@ impl LlmProvider for CodexProvider {
             });
         }
 
-        let mut slot = app_server_slot().lock().await;
-        let server = match Self::ensure_server(&mut slot).await {
-            Ok(server) => server,
+        let mut lease = match lease_server().await {
+            Ok(lease) => lease,
             Err(e) => return Ok(Self::fallback(text, e)),
         };
-
-        // Guard billing semantics on every request. If the shared Codex credential
-        // was changed to an API key after Voconly was configured, do not send the
-        // transcript and accidentally incur API billing.
-        let account_type = match timeout(
-            Duration::from_secs(REQUEST_TIMEOUT_SECS),
-            server.account_type(),
-        )
-        .await
-        {
-            Ok(Ok(account_type)) => account_type,
-            Ok(Err(e)) => return Ok(Self::fallback(text, e)),
-            Err(_) => {
-                return Ok(Self::fallback(
-                    text,
-                    "Codex account check timed out".to_string(),
-                ))
-            }
-        };
-
-        if account_type.as_deref() != Some("chatgpt") {
-            return Ok(Self::fallback(
-                text,
-                "Codex is not authenticated with ChatGPT. Sign in with ChatGPT in Voconly before using this provider."
-                    .to_string(),
-            ));
-        }
 
         info!(
             "[Codex] Processing transcript through persistent app-server: {} chars",
             text.chars().count()
         );
 
-        let result = timeout(
-            Duration::from_secs(PROCESS_TIMEOUT_SECS),
-            server.transform(text, &transform_instruction, &config.provider.model),
-        )
+        let result = timeout(Duration::from_secs(PROCESS_TIMEOUT_SECS), async {
+            let server = Self::ensure_server(&mut lease.slot).await?;
+            // Check before every turn: never send dictated text using API-key
+            // billing, including when another Codex client changed the login.
+            if server.account_type().await?.as_deref() != Some("chatgpt") {
+                return Err(
+                    "Codex is not authenticated with ChatGPT. Sign in with ChatGPT in Voconly before using this provider."
+                        .to_string(),
+                );
+            }
+            server
+                .transform(text, &transform_instruction, &config.provider.model)
+                .await
+        })
         .await;
 
         match result {
             Ok(Ok(output)) => {
-                info!("[Codex] Completed successfully: {} chars", output.chars().count());
+                lease.reusable = true;
+                info!(
+                    "[Codex] Completed successfully: {} chars",
+                    output.chars().count()
+                );
                 Ok(LlmResponse {
                     success: true,
                     text: output,
@@ -682,17 +827,285 @@ impl LlmProvider for CodexProvider {
                 })
             }
             Ok(Err(e)) => Ok(Self::fallback(text, e)),
-            Err(_) => {
-                // A timed-out turn may still be producing events. Restarting keeps the next
-                // dictation clean rather than inheriting a stale stream on the same pipe.
-                if let Some(mut stale_server) = slot.take() {
-                    stale_server.stop().await;
+            Err(_) => Ok(Self::fallback(
+                text,
+                format!("Codex timed out after {} seconds", PROCESS_TIMEOUT_SECS),
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, Write};
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    async fn mock_server(scenario: &str) -> CodexAppServer {
+        // Use the test binary itself as a deterministic cross-platform stdio
+        // server. No installed Codex, credentials, Python, or network is needed.
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "llm::providers::codex::tests::mock_app_server",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("VOCONLY_CODEX_MOCK_SCENARIO", scenario)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(target_os = "windows")]
+        command.creation_flags(0x08000000);
+        let mut child = command.spawn().unwrap();
+        let mut server = CodexAppServer {
+            stdin: child.stdin.take().unwrap(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            child,
+            pending: VecDeque::new(),
+            next_id: 1,
+        };
+        let ready = timeout(Duration::from_secs(10), server.read_message())
+            .await
+            .expect("mock server did not start")
+            .unwrap();
+        assert_eq!(ready["method"], "mock/ready");
+        server
+    }
+
+    fn emit_mock(message: Value) {
+        // Separate JSON from the Rust test runner's progress text.
+        println!("\n{}", message);
+        std::io::stdout().flush().unwrap();
+    }
+
+    #[test]
+    #[ignore = "subprocess fixture; started only by the tests below"]
+    fn mock_app_server() {
+        let scenario = std::env::var("VOCONLY_CODEX_MOCK_SCENARIO").unwrap();
+        emit_mock(json!({"method": "mock/ready"}));
+        let mut lines = std::io::stdin().lock().lines();
+        while let Some(Ok(line)) = lines.next() {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let id = request["id"].clone();
+            let method = request["method"].as_str().unwrap_or("");
+            if scenario == "partial" {
+                print!("{{\"id\":");
+                std::io::stdout().flush().unwrap();
+                std::thread::sleep(Duration::from_secs(30));
+                return;
+            }
+            if scenario == "approval" {
+                emit_mock(json!({
+                    "id": id,
+                    "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": "thread", "turnId": "turn"}
+                }));
+                let reply: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                assert_eq!(reply["error"]["code"], -32601);
+                assert!(reply.get("result").is_none());
+                return;
+            }
+            match method {
+                "account/read" => {
+                    if scenario == "early_event" {
+                        emit_mock(
+                            json!({"method": "thread/started", "params": {"thread": {"id": "other"}}}),
+                        );
+                    }
+                    let account_type = if scenario == "api_key" {
+                        "apiKey"
+                    } else {
+                        "chatgpt"
+                    };
+                    emit_mock(json!({"id": id, "result": {"account": {"type": account_type}}}));
                 }
-                Ok(Self::fallback(
-                    text,
-                    format!("Codex timed out after {} seconds", PROCESS_TIMEOUT_SECS),
-                ))
+                "thread/start" => {
+                    assert_ne!(
+                        scenario, "api_key",
+                        "must never start a turn using API-key auth"
+                    );
+                    assert_eq!(request["params"]["approvalPolicy"], "never");
+                    assert_eq!(request["params"]["sandbox"], "read-only");
+                    assert_eq!(request["params"]["ephemeral"], true);
+                    assert_eq!(request["params"]["modelProvider"], "openai");
+                    emit_mock(json!({"id": id, "result": {"thread": {"id": "thread"}}}));
+                }
+                "turn/start" => {
+                    if scenario == "error" {
+                        emit_mock(json!({"id": id, "result": {"turn": {"id": "turn"}}}));
+                        emit_mock(json!({"method": "error", "params": {
+                            "threadId": "thread", "turnId": "turn", "willRetry": false,
+                            "error": {"message": "Your ChatGPT usage limit has been reached"}
+                        }}));
+                        continue;
+                    }
+                    // Exercise events arriving before the turn/start response,
+                    // including stale turns and non-assistant completed items.
+                    emit_mock(json!({"method": "turn/completed", "params": {
+                        "threadId": "thread", "turn": {"id": "old-turn", "status": "failed"}
+                    }}));
+                    emit_mock(json!({"method": "item/completed", "params": {
+                        "threadId": "thread", "turnId": "turn",
+                        "item": {"type": "userMessage", "id": "input", "text": "unpolished input"}
+                    }}));
+                    emit_mock(json!({"method": "item/agentMessage/delta", "params": {
+                        "threadId": "thread", "turnId": "turn", "itemId": "answer", "delta": "Polished par"
+                    }}));
+                    emit_mock(json!({"method": "item/completed", "params": {
+                        "threadId": "thread", "turnId": "turn",
+                        "item": {"type": "agentMessage", "id": "answer", "text": "Polished final text.", "phase": "final_answer"}
+                    }}));
+                    emit_mock(json!({"id": id, "result": {"turn": {"id": "turn"}}}));
+                    emit_mock(json!({"method": "turn/completed", "params": {
+                        "threadId": "thread", "turn": {"id": "turn", "status": "completed", "items": []}
+                    }}));
+                }
+                _ => panic!("unexpected mock method: {}", method),
             }
         }
+    }
+
+    #[test]
+    fn server_request_cannot_be_mistaken_for_rpc_response() {
+        let request = json!({"id": 1, "method": "item/tool/requestUserInput", "params": {}});
+        assert!(!is_response_for(&request, 1));
+        assert_eq!(
+            unsupported_request_reply(&request).unwrap()["error"]["code"],
+            -32601
+        );
+        assert!(is_response_for(&json!({"id": 1, "result": {}}), 1));
+        assert!(!is_response_for(&json!({"id": 2, "result": {}}), 1));
+    }
+
+    #[test]
+    fn control_request_preserves_early_notifications() {
+        runtime().block_on(async {
+            let mut server = mock_server("early_event").await;
+            assert_eq!(
+                server.account_type().await.unwrap().as_deref(),
+                Some("chatgpt")
+            );
+            assert_eq!(
+                server.next_event().await.unwrap()["method"],
+                "thread/started"
+            );
+        });
+    }
+
+    #[test]
+    fn interactive_request_is_rejected_without_hanging_or_approving() {
+        runtime().block_on(async {
+            let mut server = mock_server("approval").await;
+            let error = timeout(Duration::from_secs(2), server.account_type())
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert!(error.contains("unsupported interaction"));
+            assert!(timeout(Duration::from_secs(2), server.child.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success());
+        });
+    }
+
+    #[test]
+    fn transform_uses_current_turn_and_authoritative_agent_text() {
+        runtime().block_on(async {
+            let mut server = mock_server("transform").await;
+            let output = timeout(
+                Duration::from_secs(2),
+                server.transform("raw text", "Polish text", "default"),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(output, "Polished final text.");
+        });
+    }
+
+    #[test]
+    fn final_answer_excludes_commentary() {
+        let mut output = TurnOutput::default();
+        output.complete_item(&json!({"type":"agentMessage","id":"progress","phase":"commentary","text":"I will polish it."}));
+        output.complete_item(&json!({"type":"agentMessage","id":"answer","phase":"final_answer","text":"Final text."}));
+        assert_eq!(output.finish().unwrap(), "Final text.");
+    }
+
+    #[test]
+    fn terminal_error_returns_immediately_without_turn_completed() {
+        runtime().block_on(async {
+            let mut server = mock_server("error").await;
+            let error = timeout(
+                Duration::from_secs(2),
+                server.transform("raw text", "Polish text", "default"),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert!(error.contains("usage limit"));
+        });
+    }
+
+    #[test]
+    fn cancelled_partial_read_retires_the_server() {
+        runtime().block_on(async {
+            let slot = Mutex::new(Some(mock_server("partial").await));
+            let result = timeout(Duration::from_millis(200), async {
+                let mut lease = ServerLease {
+                    slot: slot.lock().await,
+                    reusable: false,
+                };
+                let response = lease.slot.as_mut().unwrap().account_type().await;
+                lease.reusable = response.is_ok();
+                response
+            })
+            .await;
+            assert!(result.is_err());
+            assert!(
+                slot.lock().await.is_none(),
+                "cancelled stream must not be reused"
+            );
+        });
+    }
+
+    #[test]
+    fn api_key_login_returns_raw_transcript_without_inference() {
+        runtime().block_on(async {
+            *app_server_slot().lock().await = Some(mock_server("api_key").await);
+            let mut config = LlmConfig::default();
+            config.system_prompt = "Polish the dictated text".to_string();
+            let response = CodexProvider::new()
+                .process_text("原始识别文字", &config)
+                .await
+                .unwrap();
+            assert!(!response.success);
+            assert_eq!(response.text, "原始识别文字");
+            assert!(response.error.unwrap().contains("ChatGPT"));
+            assert!(app_server_slot().lock().await.is_none());
+
+            // A later successful ChatGPT connection must work after the failure,
+            // and its healthy process can serve the following dictation too.
+            *app_server_slot().lock().await = Some(mock_server("transform").await);
+            for _ in 0..2 {
+                let response = CodexProvider::new()
+                    .process_text("原始识别文字", &config)
+                    .await
+                    .unwrap();
+                assert_eq!(response.text, "Polished final text.");
+                assert!(response.error.is_none());
+                assert!(app_server_slot().lock().await.is_some());
+            }
+            app_server_slot().lock().await.take();
+        });
     }
 }

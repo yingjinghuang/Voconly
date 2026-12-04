@@ -86,6 +86,8 @@
       "update": "更新",
       "currentVersion": "当前版本 v{{version}}",
       "checkUpdate": "检查更新",
+      "openReleases": "下载最新版",
+      "codexReleaseHint": "Codex 版通过专用下载页更新。",
       "checking": "检查中...",
       "latestVersion": "当前已是最新版本",
       "checkFailed": "检查更新失败，请稍后重试"
@@ -461,6 +463,13 @@
     "close": "关闭"
   },
   "provider": {
+    "codexDescription": "Codex 负责润色已经识别出的文字，使用你的 ChatGPT 账号，无需填写 API Key。语音识别仍使用首页所选的识别模型。",
+    "codexStarting": "正在连接 Codex…",
+    "codexConnect": "连接 ChatGPT 账号",
+    "codexLoginHint": "请在浏览器中完成登录；Codex 会在后台运行，无需操作终端。",
+    "codexSignIn": "使用 ChatGPT 登录",
+    "codexWaitingSignIn": "等待登录…",
+    "codexSignInPending": "登录尚未完成，请先在浏览器完成 ChatGPT 登录，然后重试连接。",
     "configure": "配置 {{name}}",
     "configureApi": "配置 {{name}} API",
     "apiAddress": "API 地址",
@@ -745,6 +754,7 @@
       "recording": "录入中",
       "buffered": "缓存中",
       "transcribing": "识别中",
+      "polishing": "AI 润色中",
       "transcribingSkipLlm": "识别中（跳过LLM）",
       "typing": "输入中",
       "idle": "空闲",

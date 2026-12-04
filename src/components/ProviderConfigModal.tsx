@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LlmProviderInstance, ProviderWithConfig } from '../types';
 import {
@@ -49,13 +49,20 @@ export default function ProviderConfigModal({
 
   // UI state
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<'success' | 'error' | null>(isConfigured ? 'success' : null);
+  const [testResult, setTestResult] = useState<'success' | 'error' | null>(isConfigured && !isCodex ? 'success' : null);
   const [testError, setTestError] = useState<string | null>(null);
   const [availableModels, setAvailableModels] = useState<string[]>(
     existingInstance?.defaultModel ? [existingInstance.defaultModel] : []
   );
   const [saving, setSaving] = useState(false);
   const [codexLoggingIn, setCodexLoggingIn] = useState(false);
+  const connectionInFlight = useRef(false);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   // API key validation error
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
@@ -72,20 +79,25 @@ export default function ProviderConfigModal({
   // 已配置时，自动加载模型列表
   useEffect(() => {
     if (isConfigured) {
-      loadModelsFromProvider();
+      // A saved model does not prove that the local Codex runtime is signed in.
+      if (isCodex) {
+        handleConnect();
+      } else {
+        loadModelsFromProvider();
+      }
     }
   }, [isConfigured, isOllama, isCodex]);
 
   // 对于无需 API key 的本地 Provider，首次进入时自动尝试连接
   useEffect(() => {
-    if ((isOllama || isCodex) && !isConfigured && !testResult && !autoConnecting) {
+    if ((isOllama || isCodex) && !isConfigured && !testResult && !autoConnecting && !testing && !codexLoggingIn) {
       // 自动尝试连接
       setAutoConnecting(true);
       handleConnect().finally(() => {
         setAutoConnecting(false);
       });
     }
-  }, [isOllama, isCodex, isConfigured, testResult, autoConnecting]);
+  }, [isOllama, isCodex, isConfigured, testResult, autoConnecting, testing, codexLoggingIn]);
 
   // 从 Provider 加载模型列表
   const loadModelsFromProvider = async () => {
@@ -158,6 +170,8 @@ export default function ProviderConfigModal({
       return;
     }
 
+    if (connectionInFlight.current || codexLoggingIn) return;
+    connectionInFlight.current = true;
     setTesting(true);
     setTestResult(null);
     setTestError(null);
@@ -174,12 +188,17 @@ export default function ProviderConfigModal({
       );
 
       if (result.available) {
+        if (isCodex && !result.models?.length) {
+          setTestResult('error');
+          setTestError(t('provider.noModelsFound'));
+          return;
+        }
         setTestResult('success');
         // 保存获取到的模型列表
         if (result.models && result.models.length > 0) {
           setAvailableModels(result.models);
           // 默认选择第一个模型
-          if (!selectedModel && result.models[0]) {
+          if ((!selectedModel || (isCodex && !result.models.includes(selectedModel))) && result.models[0]) {
             setSelectedModel(result.models[0]);
           }
         }
@@ -191,6 +210,7 @@ export default function ProviderConfigModal({
       setTestResult('error');
       setTestError(err instanceof Error ? err.message : String(err));
     } finally {
+      connectionInFlight.current = false;
       setTesting(false);
     }
   };
@@ -198,6 +218,7 @@ export default function ProviderConfigModal({
   // Start Codex's browser-based ChatGPT login and poll until the app-server
   // observes the authenticated account. No terminal interaction is required.
   const handleCodexLogin = async () => {
+    if (connectionInFlight.current || codexLoggingIn) return;
     setCodexLoggingIn(true);
     setTestResult(null);
     setTestError(null);
@@ -208,14 +229,22 @@ export default function ProviderConfigModal({
 
       // The OAuth callback is handled by Codex app-server. Poll its account state
       // for up to one minute so the modal updates automatically after browser login.
-      for (let attempt = 0; attempt < 30; attempt += 1) {
+      const loginDeadline = Date.now() + 60_000;
+      while (mounted.current && Date.now() < loginDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
+        if (!mounted.current) return;
         try {
           const result = await checkProviderConnection(meta.id, meta.baseUrl, undefined);
+          if (!mounted.current) return;
           if (result.available) {
+            if (!result.models?.length) {
+              setTestResult('error');
+              setTestError(t('provider.noModelsFound'));
+              return;
+            }
             setTestResult('success');
             setAvailableModels(result.models || []);
-            if (!selectedModel && result.models?.[0]) {
+            if (result.models?.[0] && (!selectedModel || !result.models.includes(selectedModel))) {
               setSelectedModel(result.models[0]);
             }
             return;
@@ -225,8 +254,10 @@ export default function ProviderConfigModal({
         }
       }
 
-      setTestResult('error');
-      setTestError('ChatGPT sign-in is still pending. Complete it in your browser, then retry.');
+      if (mounted.current) {
+        setTestResult('error');
+        setTestError(t('provider.codexSignInPending'));
+      }
     } catch (err) {
       setTestResult('error');
       setTestError(err instanceof Error ? err.message : String(err));
@@ -237,6 +268,10 @@ export default function ProviderConfigModal({
 
   // Refresh model list (for already configured providers)
   const handleRefreshModels = async () => {
+    if (isCodex) {
+      await handleConnect();
+      return;
+    }
     if (!isOllama && !isCodex && !apiKey.trim()) return;
     await loadModelsFromProvider();
   };
@@ -244,7 +279,7 @@ export default function ProviderConfigModal({
   // Save config
   const handleSave = async () => {
     // 必须选择模型
-    if (!selectedModel) {
+    if (!selectedModel || (isCodex && (testResult !== 'success' || !availableModels.includes(selectedModel)))) {
       return;
     }
 
@@ -288,7 +323,7 @@ export default function ProviderConfigModal({
           <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
             <div>
               <h3 className="text-base font-semibold text-gray-900">
-                {t('provider.configureApi', { name: meta.label })}
+                {t(isCodex ? 'provider.configure' : 'provider.configureApi', { name: meta.label })}
               </h3>
             </div>
             <button
@@ -303,6 +338,11 @@ export default function ProviderConfigModal({
 
           {/* Form */}
           <div className="px-6 py-4 space-y-4">
+            {isCodex && (
+              <p className="rounded-lg bg-gray-50 p-3 text-xs leading-relaxed text-gray-600">
+                {t('provider.codexDescription')}
+              </p>
+            )}
             {/* Base URL - 仅当允许编辑时显示 */}
             {meta.allowBaseUrlEdit && (
               <div>
@@ -348,10 +388,16 @@ export default function ProviderConfigModal({
             )}
 
             {/* Loading state for auto-connect */}
+            {isCodex && codexLoggingIn && (
+              <div role="status" className="space-y-2 rounded-lg bg-gray-50 p-4 text-center">
+                <p className="text-sm font-medium text-gray-700">{t('provider.codexWaitingSignIn')}</p>
+                <p className="text-xs text-gray-500">{t('provider.codexLoginHint')}</p>
+              </div>
+            )}
             {(testing || autoConnecting) && !testResult && (
               <div className="flex flex-col items-center justify-center py-8 space-y-3">
                 <div className="w-10 h-10 border-4 border-gray-200 border-t-gray-600 rounded-full animate-spin"></div>
-                <p className="text-sm text-gray-600">{isCodex ? 'Starting Codex…' : t('provider.connectingToOllama')}</p>
+                <p className="text-sm text-gray-600">{isCodex ? t('provider.codexStarting') : t('provider.connectingToOllama')}</p>
               </div>
             )}
 
@@ -382,9 +428,9 @@ export default function ProviderConfigModal({
                   {meta.icon}
                 </div>
                 <div className="text-center space-y-2 max-w-sm">
-                  <p className="text-sm font-medium text-gray-800">Connect Codex with ChatGPT</p>
+                  <p className="text-sm font-medium text-gray-800">{t('provider.codexConnect')}</p>
                   <p className="text-xs text-gray-500">
-                    Voconly runs Codex in the background and can reuse the ChatGPT/Codex desktop runtime. Sign in in your browser; no API key or terminal command is required.
+                    {t('provider.codexLoginHint')}
                   </p>
                   {testError && <p className="text-xs text-red-600">{testError}</p>}
                 </div>
@@ -394,14 +440,14 @@ export default function ProviderConfigModal({
                     disabled={codexLoggingIn}
                     className="px-4 py-2 bg-gray-900 text-white text-sm font-medium rounded-lg hover:bg-gray-800 disabled:opacity-50"
                   >
-                    {codexLoggingIn ? 'Waiting for sign-in…' : 'Sign in with ChatGPT'}
+                    {codexLoggingIn ? t('provider.codexWaitingSignIn') : t('provider.codexSignIn')}
                   </button>
                   <button
                     onClick={handleConnect}
                     disabled={codexLoggingIn}
                     className="px-4 py-2 text-sm font-medium text-gray-700 border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-50"
                   >
-                    Retry
+                    {t('provider.retryConnect')}
                   </button>
                 </div>
               </div>
@@ -535,7 +581,7 @@ export default function ProviderConfigModal({
             {(isApiKeyDirty || !isConfigured) && testResult !== 'success' && (
               <button
                 onClick={handleConnect}
-                disabled={testing || (meta.requiresApiKey && !apiKey.trim())}
+                disabled={testing || codexLoggingIn || (meta.requiresApiKey && !apiKey.trim())}
                 className="px-4 py-2 bg-gray-900 text-white text-sm font-medium rounded-lg hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 {testing ? t('provider.connecting') : t('provider.connect')}
@@ -545,7 +591,7 @@ export default function ProviderConfigModal({
             {(isApiKeyDirty || !isConfigured) && testResult === 'success' && (
               <button
                 onClick={handleSave}
-                disabled={saving || !selectedModel}
+                disabled={saving || !selectedModel || (isCodex && (testing || codexLoggingIn || testResult !== 'success' || !availableModels.includes(selectedModel)))}
                 className="px-4 py-2 bg-gray-900 text-white text-sm font-medium rounded-lg hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 {saving ? t('common.saving') : t('common.save')}
@@ -555,7 +601,7 @@ export default function ProviderConfigModal({
             {!isApiKeyDirty && isConfigured && (
               <button
                 onClick={handleSave}
-                disabled={saving || !selectedModel}
+                disabled={saving || !selectedModel || (isCodex && (testing || codexLoggingIn || testResult !== 'success' || !availableModels.includes(selectedModel)))}
                 className="px-4 py-2 bg-gray-900 text-white text-sm font-medium rounded-lg hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 {saving ? t('common.saving') : t('common.save')}

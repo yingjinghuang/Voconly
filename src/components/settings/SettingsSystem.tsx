@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { CODEX_RELEASES_URL } from '../../services/distribution';
 import { enableAutostart, disableAutostart } from '../../services/autostart';
 import { getMicrophones, requestMicrophonePermission } from '../../services/audio';
 import { invoke } from '../../utils/tauri';
@@ -320,6 +322,24 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
         )}
 
         {/* Check updates setting */}
+        {CODEX_RELEASES_URL ? (
+          <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-gray-100 bg-gray-50">
+            <div>
+              <p className="font-semibold text-sm text-gray-900">{t('settings.about.update')}</p>
+              <p className="text-xs text-gray-500">{t('settings.about.codexReleaseHint')}</p>
+            </div>
+            <button
+              onClick={() => {
+                if (CODEX_RELEASES_URL) {
+                  openUrl(CODEX_RELEASES_URL).catch(err => log.error(`Failed to open releases: ${err}`));
+                }
+              }}
+              className="shrink-0 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800"
+            >
+              {t('settings.about.openReleases')}
+            </button>
+          </div>
+        ) : (
         <div className={`flex items-center justify-between p-3 rounded-xl border border-gray-100 transition-all duration-200 ${
           checkUpdates ? 'bg-gray-100' : 'bg-white hover:bg-gray-50'
         }`}>
@@ -347,6 +367,7 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
             />
           </button>
         </div>
+        )}
 
         {/* ASR Idle Timeout setting */}
         <div className="flex items-center justify-between p-3 rounded-xl border border-gray-100 bg-white hover:bg-gray-50 transition-all duration-200">

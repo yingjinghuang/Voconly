@@ -938,6 +938,7 @@ function App() {
       device: 'CPU' | 'GPU';
       audioDuration: number;
       isTranscribing: boolean;
+      processingPhase?: 'asr' | 'polishing';
       // LLM 进度相关
       llmModelId?: string;
       hasLlmProfile?: boolean;
@@ -957,6 +958,7 @@ function App() {
         status,
         sceneName: sceneName,
         text,
+        processingPhase: status === 'transcribing' ? 'asr' : undefined,
         ...progressInfo,
       });
     } catch (err) {
@@ -1120,6 +1122,7 @@ function App() {
           llmModelId: llmModelId,
           textLen: actualTextLen,
           skipLlm: skipLlm,
+          processingPhase: 'polishing',
         });
       }
 
