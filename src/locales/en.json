@@ -183,6 +183,8 @@
     "clickToDownload": "Click to download",
     "noModelSelected": "Configure AI Service",
     "noAsrModelSelected": "Select Voice Model",
+    "asrBadgeLabel": "Speech recognition",
+    "aiPolishBadgeLabel": "AI polish",
     "clickToSelect": "Click to select model",
     "selectModelFirst": "Please select and download a voice model first",
     "pressAnyKey": "Press...",

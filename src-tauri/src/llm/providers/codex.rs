@@ -406,6 +406,17 @@ impl CodexProvider {
     }
 
     #[cfg(target_os = "windows")]
+    fn hidden_windows_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+        // Codex app-server is an implementation detail of Voconly. On Windows,
+        // starting a console executable without this flag creates a visible empty
+        // terminal window even though stdin/stdout are piped.
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let mut command = Command::new(program);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
+
+    #[cfg(target_os = "windows")]
     fn command() -> Command {
         // Prefer an explicitly configured or GUI-installed Codex runtime so users do
         // not need a separate CLI setup. The current desktop app commonly relocates
@@ -413,7 +424,7 @@ impl CodexProvider {
         if let Some(explicit) = std::env::var_os("CODEX_CLI_PATH") {
             let path = PathBuf::from(explicit);
             if path.is_file() {
-                return Command::new(path);
+                return Self::hidden_windows_command(path);
             }
         }
 
@@ -427,7 +438,7 @@ impl CodexProvider {
                 .join("bin")
                 .join("codex.exe");
             if standalone.is_file() {
-                return Command::new(standalone);
+                return Self::hidden_windows_command(standalone);
             }
 
             let runtime_root = local.join("OpenAI").join("Codex").join("bin");
@@ -445,13 +456,13 @@ impl CodexProvider {
                         .ok()
                 });
                 if let Some(path) = candidates.pop() {
-                    return Command::new(path);
+                    return Self::hidden_windows_command(path);
                 }
             }
         }
 
         // Last resort: resolve an existing Codex installation from PATH.
-        let mut command = Command::new("cmd");
+        let mut command = Self::hidden_windows_command("cmd");
         command.args(["/C", "codex"]);
         command
     }
@@ -461,7 +472,7 @@ impl CodexProvider {
         if let Some(explicit) = std::env::var_os("CODEX_CLI_PATH") {
             let path = PathBuf::from(explicit);
             if path.is_file() {
-                return Command::new(path);
+                return Self::hidden_windows_command(path);
             }
         }
 
@@ -506,7 +517,7 @@ impl CodexProvider {
         if let Some(explicit) = std::env::var_os("CODEX_CLI_PATH") {
             let path = PathBuf::from(explicit);
             if path.is_file() {
-                return Command::new(path);
+                return Self::hidden_windows_command(path);
             }
         }
         Command::new("codex")

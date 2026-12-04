@@ -183,6 +183,8 @@
     "clickToDownload": "点击下载",
     "noModelSelected": "请配置 AI 服务",
     "noAsrModelSelected": "选择语音模型",
+    "asrBadgeLabel": "语音识别",
+    "aiPolishBadgeLabel": "AI 润色",
     "clickToSelect": "点击选择模型",
     "selectModelFirst": "请先选择并下载语音模型",
     "pressAnyKey": "请按...",
