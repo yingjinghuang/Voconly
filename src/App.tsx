@@ -1905,6 +1905,7 @@ function App() {
               <HomePanelV2
                 scenes={config?.scenes || []}
                 globalModelConfig={config?.globalModelConfig}
+                asrApi={config?.asrApi}
                 modelQuantPrefs={config?.modelQuantPrefs || {}}
                 downloadStates={downloadStates}
                 onDownload={handleDownload}
@@ -1920,6 +1921,9 @@ function App() {
                 onNavigateToSettings={() => {
                   setActiveNav('settings');
                   setSettingsTab('shortcut');
+                }}
+                onNavigateToAsrSettings={() => {
+                  setActiveNav('models');
                 }}
                 onNavigateToLlmSettings={() => {
                   setActiveNav('provider');
