@@ -162,6 +162,7 @@
       "parakeet-unified-en-0.6b-Q5_K_M": "English specialized optimization, supports streaming inference, 160ms minimum latency",
       "whisper-large-v3-turbo-Q5_K_M": "99 languages coverage, built-in translation"
     },
+    "recommended": "Recommended",
     "configured": "Configured",
     "setup": "Setup",
     "downloadModel": "Download Model",
