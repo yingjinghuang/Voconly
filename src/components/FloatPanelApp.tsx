@@ -130,6 +130,62 @@ function getStatusConfig(status: RecorderStatus, t: (key: string) => string, ski
   }
 }
 
+// ASR/API 语音识别错误类型映射
+function mapAsrError(error: string): string {
+  const lowerError = error.toLowerCase();
+
+  if (lowerError.includes('401') ||
+      lowerError.includes('403') ||
+      lowerError.includes('unauthorized') ||
+      lowerError.includes('forbidden') ||
+      lowerError.includes('authentication') ||
+      lowerError.includes('invalid_api_key') ||
+      lowerError.includes('api key')) {
+    return 'asrErrorAuth';
+  }
+
+  if (lowerError.includes('429') ||
+      lowerError.includes('rate limit') ||
+      lowerError.includes('quota') ||
+      lowerError.includes('insufficient_quota') ||
+      lowerError.includes('billing')) {
+    return 'asrErrorRateLimit';
+  }
+
+  if (lowerError.includes('timeout') ||
+      lowerError.includes('timed out') ||
+      lowerError.includes('etimedout')) {
+    return 'asrErrorTimeout';
+  }
+
+  if (lowerError.includes('404') ||
+      lowerError.includes('not found') ||
+      lowerError.includes('model_not_found')) {
+    return 'asrErrorNotFound';
+  }
+
+  if (lowerError.includes('400') ||
+      lowerError.includes('bad request') ||
+      lowerError.includes('unsupported') ||
+      lowerError.includes('invalid request') ||
+      lowerError.includes('invalid asr api json') ||
+      lowerError.includes('did not contain text')) {
+    return 'asrErrorBadRequest';
+  }
+
+  if (lowerError.includes('connect') ||
+      lowerError.includes('connection') ||
+      lowerError.includes('dns') ||
+      lowerError.includes('network') ||
+      lowerError.includes('request failed') ||
+      lowerError.includes('certificate') ||
+      lowerError.includes('tls')) {
+    return 'asrErrorConnection';
+  }
+
+  return 'asrError';
+}
+
 // Simple waveform component - inline
 function Waveform({ isActive, isUnavailable }: { isActive: boolean; isUnavailable?: boolean }) {
   return (
@@ -227,6 +283,12 @@ interface LlmErrorState {
   visible: boolean;
   error: string;
   originalTextOutput: boolean;
+}
+
+interface AsrErrorState {
+  visible: boolean;
+  error: string;
+  savedText: string;
 }
 
 export default function FloatPanelApp() {
@@ -408,6 +470,14 @@ export default function FloatPanelApp() {
     error: '',
     originalTextOutput: false,
   });
+
+  // ASR/API 语音识别错误状态
+  const [asrError, setAsrError] = useState<AsrErrorState>({
+    visible: false,
+    error: '',
+    savedText: '',
+  });
+  const asrErrorVisibleRef = useRef(false);
 
   // 追踪转录状态：用户停顿后开始转录，文本出来后结束
   const [isAwaitingTranscribe, setIsAwaitingTranscribe] = useState(false);
@@ -621,6 +691,8 @@ export default function FloatPanelApp() {
             setIsHiding(false);
             // 新录音开始时，清除所有旧状态，确保干净的初始状态
             setLlmError({ visible: false, error: '', originalTextOutput: false });
+            setAsrError({ visible: false, error: '', savedText: '' });
+            asrErrorVisibleRef.current = false;
             setPreviewVisible(false);
             setPreviewText('');
             setIsExpandingWindow(false); // 重置窗口展开状态
@@ -681,6 +753,14 @@ export default function FloatPanelApp() {
 
     unlistenPromises.push(
       listen<void>('float-panel-hide', () => {
+        // ASR/API error needs to remain visible long enough for the user to
+        // understand why no text was produced. Normal workflow cleanup can
+        // emit float-panel-hide immediately after a failed transcription.
+        if (asrErrorVisibleRef.current) {
+          log.debug('[HIDE-EVENT] Ignoring hide while ASR error is visible');
+          return;
+        }
+
         const currentProgress = progressRef.current;
         const currentStatus = statusRef.current; // 使用 ref 获取最新状态
         const currentSession = sessionRef.current;
@@ -712,6 +792,8 @@ export default function FloatPanelApp() {
           setIsHiding(false);
           // 隐藏时清除所有状态，确保下次是初始状态
           setLlmError({ visible: false, error: '', originalTextOutput: false });
+          setAsrError({ visible: false, error: '', savedText: '' });
+          asrErrorVisibleRef.current = false;
           setProgress(0);
           progressRef.current = 0;
           // 【修复】重置转录等待状态和音频缓存状态
@@ -1036,7 +1118,33 @@ export default function FloatPanelApp() {
     unlistenPromises.push(
       listen<StreamingErrorEvent>('streaming-error', (event) => {
         log.error(`Received streaming-error: ${event.payload.error}`);
-        // 如果有保存的文本，显示它
+
+        // Memory errors have a dedicated dialog in the main window.
+        if (event.payload.error.includes('MEMORY_INSUFFICIENT')) {
+          if (event.payload.savedText) {
+            setPreviewText(event.payload.savedText);
+          }
+          return;
+        }
+
+        // Surface API/local ASR failures instead of silently turning them into
+        // an empty transcription. Keep the floating panel visible even if the
+        // normal workflow immediately asks it to hide.
+        asrErrorVisibleRef.current = true;
+        setAsrError({
+          visible: true,
+          error: event.payload.error,
+          savedText: event.payload.savedText || '',
+        });
+        setIsHiding(false);
+        setState(prev => ({
+          ...prev,
+          visible: true,
+          status: 'idle',
+          isTranscribing: false,
+          processingPhase: 'asr',
+        }));
+
         if (event.payload.savedText) {
           setPreviewText(event.payload.savedText);
         }
@@ -1463,6 +1571,16 @@ export default function FloatPanelApp() {
     };
   }, [i18n]);
 
+  // ASR 错误出现时同样收缩为药丸模式，确保错误提示清晰可见
+  useEffect(() => {
+    if (asrError.visible) {
+      log.debug('[ASR Error] 收缩窗口为药丸模式');
+      invoke('set_float_panel_height', { expanded: false, previewHeight: null })
+        .then(() => log.debug('[ASR Error] 窗口已收缩为药丸模式'))
+        .catch((e) => log.error(`[ASR Error] 收缩窗口失败: ${e}`));
+    }
+  }, [asrError.visible]);
+
   // 监听 LLM 错误状态变化：当错误出现时，收缩窗口为药丸模式
   useEffect(() => {
     if (llmError.visible) {
@@ -1516,7 +1634,43 @@ export default function FloatPanelApp() {
     };
   }, [llmError.visible, handleConfirmLlmError]);
 
-  if (!state.visible && !llmError.visible) {
+  // ASR 错误自动消失定时器
+  const asrErrorAutoHideRef = useRef<number | null>(null);
+
+  const handleConfirmAsrError = useCallback(() => {
+    log.debug('User confirmed ASR error, hiding panel');
+    if (asrErrorAutoHideRef.current) {
+      clearTimeout(asrErrorAutoHideRef.current);
+      asrErrorAutoHideRef.current = null;
+    }
+    setIsHiding(true);
+    setTimeout(() => {
+      asrErrorVisibleRef.current = false;
+      setState(prev => ({ ...prev, visible: false }));
+      setIsHiding(false);
+      setAsrError({ visible: false, error: '', savedText: '' });
+      setPreviewVisible(false);
+      setPreviewText('');
+    }, 100);
+  }, []);
+
+  useEffect(() => {
+    if (asrError.visible) {
+      // API errors often contain a useful reason; keep them on screen longer
+      // than the 2s LLM fallback so users can actually read the message.
+      asrErrorAutoHideRef.current = window.setTimeout(() => {
+        handleConfirmAsrError();
+      }, 5000);
+    }
+    return () => {
+      if (asrErrorAutoHideRef.current) {
+        clearTimeout(asrErrorAutoHideRef.current);
+        asrErrorAutoHideRef.current = null;
+      }
+    };
+  }, [asrError.visible, handleConfirmAsrError]);
+
+  if (!state.visible && !llmError.visible && !asrError.visible) {
     return null;
   }
 
@@ -1552,6 +1706,45 @@ export default function FloatPanelApp() {
   // - 灰色：麦克风正在初始化（系统未就绪）
   // - 白色：系统就绪，可以正常使用
   const statusTextClass = isMicrophoneInitializing ? 'unavailable' : 'ready';
+
+  // 如果显示 ASR/API 错误状态，优先渲染错误状态 UI
+  if (asrError.visible) {
+    const errorKey = mapAsrError(asrError.error);
+    const errorText = t(`transcribe.status.${errorKey}`);
+
+    return (
+      <div className="float-panel-container" key="asr-error-container">
+        <div className={`float-panel-wrapper error-state ${isHiding ? 'animate-slide-out' : 'animate-slide-in'}`}>
+          <div className="status-area error">
+            <div className="float-panel-content centered-status">
+              <div className="status-row" key="asr-error-status-row">
+                <span className="status-dot error" />
+                <div className="error-text-container">
+                  <span className="error-text-main" title={asrError.error}>
+                    {t('transcribe.status.asrErrorPrefix')}（{errorText}）
+                  </span>
+                  <span className="error-text-sub">
+                    {asrError.savedText
+                      ? t('transcribe.status.asrErrorSavedText')
+                      : t('transcribe.status.asrErrorCheckSettings')}
+                  </span>
+                </div>
+                <button
+                  onClick={handleConfirmAsrError}
+                  className="confirm-button"
+                  title={t('transcribe.confirmError')}
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // 如果显示 LLM 错误状态，渲染错误状态 UI
   if (llmError.visible) {
