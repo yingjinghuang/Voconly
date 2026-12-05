@@ -222,7 +222,24 @@
     "shortcutHint": "Press shortcut to start voice input, press again to end",
     "noEnabledScenes": "No enabled scenes",
     "addSceneHint": "Go to settings to add scenes",
-    "localLlm": "Local LLM"
+    "localLlm": "Local LLM",
+    "asrApiIssueTitle": "API speech recognition issue",
+    "asrApiIssueDetected": "The latest API transcription failed",
+    "asrApiHealthy": "API speech recognition healthy",
+    "asrApiIssueDescription": "The latest API transcription failed. This notice stays on the home page until a later API transcription succeeds or you clear it manually.",
+    "asrApiIssueModel": "Model",
+    "asrApiIssueEndpoint": "Endpoint",
+    "asrApiIssueOpenSettings": "Open API settings",
+    "asrApiIssueClear": "Clear notice",
+    "asrApiIssueKind": {
+      "auth": "Authentication / API key",
+      "rate_limit": "Quota / rate limit",
+      "timeout": "Request timeout",
+      "not_found": "Model or endpoint not found",
+      "bad_request": "Incompatible request",
+      "connection": "Connection failed",
+      "unknown": "Unknown error"
+    }
   },
   "scene": {
     "quickDesc": "Fast input, quick response",
