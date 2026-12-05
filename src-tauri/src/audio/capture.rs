@@ -147,35 +147,78 @@ impl PendingTaskQueue {
     fn push(&mut self, task: RecognitionTask) {
         let segment_index = task.segment_index;
 
-        // 查找同 segment_index 的任务
-        for i in 0..self.tasks.len() {
-            if self.tasks[i].segment_index == segment_index {
-                // 找到了同 index 的任务，替换
-                self.tasks[i] = task;
-                log::debug!(
-                    "[Queue] Replaced task with same index: {}, queue size: {}",
-                    segment_index,
-                    self.tasks.len()
-                );
+        // Final results are lossless: once a segment boundary is reached we must
+        // never evict that segment merely because partial previews are backlogged.
+        if task.kind == RecognitionKind::Final {
+            // A final supersedes any queued partial/final for the same segment.
+            self.tasks.retain(|queued| queued.segment_index != segment_index);
+
+            // If the soft queue limit is reached, discard a partial preview first.
+            // If the queue contains finals only, allow it to grow: correctness is
+            // more important than a bounded preview queue for long recordings.
+            if self.tasks.len() >= self.max_size {
+                if let Some(pos) = self
+                    .tasks
+                    .iter()
+                    .rposition(|queued| queued.kind == RecognitionKind::Partial)
+                {
+                    self.tasks.remove(pos);
+                    log::debug!("[Queue] Dropped partial preview to preserve final segment");
+                }
+            }
+
+            self.tasks.push(task);
+            log::debug!(
+                "[Queue] Added lossless final: segment={}, queue size={}",
+                segment_index,
+                self.tasks.len()
+            );
+            return;
+        }
+
+        // Partial previews are best-effort. Keep only the newest partial for a
+        // segment, and never replace a queued final.
+        if let Some(i) = self.tasks.iter().position(|queued| {
+            queued.segment_index == segment_index && queued.kind == RecognitionKind::Partial
+        }) {
+            self.tasks[i] = task;
+            return;
+        }
+        if self.tasks.iter().any(|queued| {
+            queued.segment_index == segment_index && queued.kind == RecognitionKind::Final
+        }) {
+            return;
+        }
+
+        if self.tasks.len() >= self.max_size {
+            // Queue pressure may drop partials, but never finals.
+            if let Some(pos) = self
+                .tasks
+                .iter()
+                .rposition(|queued| queued.kind == RecognitionKind::Partial)
+            {
+                self.tasks.remove(pos);
+            } else {
+                log::debug!("[Queue] Queue contains finals only; dropping partial preview");
                 return;
             }
         }
 
-        // 没找到同 index 的任务
-        if self.tasks.len() >= self.max_size {
-            // 队列满，替换尾部
-            self.tasks.pop();
-            log::debug!("[Queue] Queue full, replaced tail task");
-        }
-
         self.tasks.push(task);
-        log::debug!("[Queue] Added new task, queue size: {}", self.tasks.len());
     }
 
-    /// 取出下一个任务（从头部）
+    /// Final segments have priority over partial previews so completed speech is
+    /// committed quickly even when recognition is slower than realtime.
     fn pop(&mut self) -> Option<RecognitionTask> {
         if self.tasks.is_empty() {
-            None
+            return None;
+        }
+        if let Some(pos) = self
+            .tasks
+            .iter()
+            .position(|task| task.kind == RecognitionKind::Final)
+        {
+            Some(self.tasks.remove(pos))
         } else {
             Some(self.tasks.remove(0))
         }
@@ -1227,7 +1270,11 @@ fn run_consumer(
                         // 等待所有识别任务完成（包括队列中的和正在执行的）
                         // 必须同时检查：1) 队列非空 2) 有活跃线程
                         // 否则队列中的任务可能永远不会被启动
-                        let max_wait = std::time::Duration::from_secs(10); // 增加到 10 秒
+                        // Long recordings may have several final segments queued.
+                        // Ten seconds was too short and caused the tail of a recording to be
+                        // silently abandoned. Use a generous safety ceiling instead; individual
+                        // API calls also have their own timeout.
+                        let max_wait = std::time::Duration::from_secs(300);
                         let start = std::time::Instant::now();
                         let mut last_log_time = start;
 
