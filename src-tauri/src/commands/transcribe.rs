@@ -851,6 +851,67 @@ pub async fn transcribe_audio_streaming(
     // 每次处理 30 秒
     const CHUNK_DURATION_SECS: f32 = 30.0;
 
+    // File transcription follows the same ASR provider selection as microphone
+    // transcription. This avoids an inconsistent state where API ASR works for
+    // dictation but the file panel still requires a downloaded local model.
+    let api_config = {
+        let config = services
+            .config
+            .lock()
+            .map_err(|e| format!("Failed to lock config: {}", e))?;
+        config.asr_api.clone()
+    };
+    if api_config.enabled {
+        while let Some(chunk_samples) = decoder
+            .next_chunk(CHUNK_DURATION_SECS)
+            .map_err(|e| format!("Failed to decode chunk: {}", e))?
+        {
+            chunk_index += 1;
+            let api = api_config.clone();
+            let text = tokio::task::spawn_blocking(move || {
+                transcribe_samples_via_api(&chunk_samples, &api)
+            })
+            .await
+            .map_err(|e| format!("ASR API worker failed: {}", e))??;
+
+            if !all_text.is_empty() && !text.is_empty() {
+                all_text.push(' ');
+            }
+            all_text.push_str(&text);
+
+            let progress = decoder.progress();
+            let _ = app_handle.emit("transcribe-streaming-progress", &serde_json::json!({
+                "current": chunk_index,
+                "percent": (progress * 100.0) as i32
+            }));
+        }
+
+        let (dictionary, output_script) = {
+            let config = services
+                .config
+                .lock()
+                .map_err(|e| format!("Failed to lock config: {}", e))?;
+            (config.user_dictionary.clone(), config.output_script.clone())
+        };
+
+        if contains_chinese(&all_text) {
+            all_text = match output_script.as_str() {
+                "zh-TW" => to_traditional_chinese(&all_text),
+                _ => to_simplified_chinese(&all_text),
+            };
+        }
+        if dictionary.enabled && !dictionary.entries.is_empty() {
+            let matcher = DictionaryMatcher::new(&dictionary.entries, dictionary.threshold);
+            all_text = matcher.apply(&all_text);
+        }
+
+        return Ok(TranscribeResponse {
+            text: all_text,
+            language: None,
+            segments: Vec::new(),
+        });
+    }
+
     // 获取模型（Arc 方案）
     let loaded_model: std::sync::Arc<crate::model_manager::LoadedModel> = {
         let mut model_manager = services
