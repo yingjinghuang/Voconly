@@ -63,12 +63,16 @@ function CloudProviderCard({ provider, isSelected, onSelect, onConfigure, onEdit
       <div className="px-3 py-1">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 flex-1 min-w-0 pr-6">
-            {logoPath && (
+            {logoPath ? (
               <img
                 src={logoPath}
                 alt={provider.meta.label}
                 className="w-5 h-5 object-contain flex-shrink-0"
               />
+            ) : (
+              <span className="w-5 h-5 flex items-center justify-center flex-shrink-0 text-base">
+                {provider.meta.icon}
+              </span>
             )}
             <div className="flex-1 min-w-0">
               <h3 className="font-semibold text-sm text-gray-800 truncate">

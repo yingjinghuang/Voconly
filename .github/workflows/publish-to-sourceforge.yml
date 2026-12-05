@@ -18,6 +18,8 @@ permissions:
 
 jobs:
   publish-to-sourceforge:
+    # This mirror belongs to the upstream project, not the Codex fork.
+    if: github.repository == 'xinkyle/Voconly'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code

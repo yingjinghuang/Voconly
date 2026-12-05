@@ -192,6 +192,7 @@ export interface FloatPanelState {
   device?: 'CPU' | 'GPU';
   audioDuration?: number;
   isTranscribing?: boolean;
+  processingPhase?: 'asr' | 'polishing';
   // LLM 进度相关信息
   llmModelId?: string;
   hasLlmProfile?: boolean;
@@ -252,7 +253,7 @@ export interface HistoryRecord {
 // ============== LLM 类型 ==============
 
 // LLM Provider 类型
-export type LlmProviderType = 'ollama' | 'openai' | 'deepseek' | 'gemini' | 'custom';
+export type LlmProviderType = 'ollama' | 'codex' | 'openai' | 'deepseek' | 'gemini' | 'custom';
 
 // 认证类型
 export type AuthType = 'bearer' | 'x_api_key' | 'none';

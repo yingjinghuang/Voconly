@@ -900,6 +900,8 @@ export default function HomePanelV2({
             className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-gray-100 border border-gray-200 text-gray-600 text-xs rounded-lg"
           >
             <AsrIcon className="w-3 h-3 text-gray-800" />
+            <span className="font-medium text-gray-500">{t('home.asrBadgeLabel')}</span>
+            <span className="text-gray-300">·</span>
             <span>{asrModelName}</span>
             {asrLoading ? (
               // 加载中：三个点依次闪烁的动画
@@ -933,6 +935,8 @@ export default function HomePanelV2({
             }`}
           >
             <LlmIcon className={`w-3 h-3 ${llmEnabled ? 'text-gray-800' : 'text-gray-400'}`} />
+            <span className={`font-medium ${llmEnabled ? 'text-gray-500' : 'text-gray-400'}`}>{t('home.aiPolishBadgeLabel')}</span>
+            <span className="text-gray-300">·</span>
             <span>{llmModelName}</span>
             {hasLlmConfig && (
               <span className={`w-1.5 h-1.5 rounded-full ${llmEnabled ? 'bg-emerald-500' : 'bg-gray-400'}`} />

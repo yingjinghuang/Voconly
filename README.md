@@ -1,4 +1,23 @@
-﻿# Voconly — Voice in. Text out. Done.
+# Voconly — Voice in. Text out. Done.
+
+## Codex Windows fork
+
+This repository adds **Codex text polishing** to Voconly's local speech recognition.
+Qwen-ASR and the other local ASR models transcribe audio; Codex receives the
+transcript for polishing through your ChatGPT account and needs a network connection.
+
+**[Download the Windows installer from this fork’s Releases](https://github.com/yingjinghuang/Voconly/releases/latest)**
+
+Choose the versioned **Voconly_*_x64-setup.exe** asset. You do not need to find
+an Actions artifact or build the feature branch yourself. Use these Releases
+for updates to the Codex fork. See [the release notes](release/codex/codex-v0.5.32.md)
+for installation and the ASR/Codex setup steps.
+
+The general project description below comes from upstream. Its fully local and
+unlimited-use descriptions apply to local providers; Codex processing uses your
+account and its applicable limits. Upstream downloads do not include this fork's Codex changes.
+
+---
 
 **Speak naturally. Voconly transcribes locally, refines with AI, and puts finished text right at your cursor — in any app.**
 
@@ -6,7 +25,7 @@ No cloud. No quota. No copy-paste.
 
 ![Voconly Demo](demo-en.webp)
 
-[Download](https://github.com/xinkyle/Voconly/releases) · [Website](https://www.voconly.com) · [中文文档](README_CN.md)
+[Download Codex Windows](https://github.com/yingjinghuang/Voconly/releases/latest) · [Website](https://www.voconly.com) · [中文文档](README_CN.md)
 
 ---
 
@@ -100,7 +119,7 @@ You're not locked into a single AI stack. Choose between fully local workflows o
 
 ## Get Started in 60 Seconds
 
-1. **Download** Voconly → [Releases](https://github.com/xinkyle/Voconly/releases)
+1. **Download** the Codex Windows build → [Fork Releases](https://github.com/yingjinghuang/Voconly/releases/latest)
    > ⚠️ **Installation notes:**
    > - **Windows:** If you see "Windows protected your PC", click "More info" → "Run anyway". [Learn more](https://www.voconly.com/zh/faq/#windows-prompt)
    > - **macOS:** If you see "app is damaged", run `xattr -cr /Applications/voconly.app` in Terminal. [Learn more](https://www.voconly.com/zh/faq/#macos-damaged)

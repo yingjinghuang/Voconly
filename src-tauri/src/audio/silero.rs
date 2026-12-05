@@ -67,8 +67,10 @@ impl SileroVad {
             );
         }
 
-        // Use ort 2.0 API to create session
-        let session = Session::builder()?.commit_from_file(model_path)?;
+        // ort >= 2.0.0-rc.14 requires an explicit Environment when
+        // constructing a Session. The Session retains the environment internally.
+        let environment = ort::init().with_name("voconly-silero").build()?;
+        let session = Session::builder(&environment)?.commit_from_file(model_path)?;
 
         // Initialize hidden state tensor
         // Shape: (2, 1, 128) for v6.x models

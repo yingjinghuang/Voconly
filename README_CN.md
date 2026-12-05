@@ -1,5 +1,21 @@
 # Voconly — 语音进，文字出，搞定。
 
+## Codex Windows 分支
+
+本仓库在 Voconly 的本地语音识别之上增加了 **Codex 文字润色**。
+Qwen-ASR（千问）等本地 ASR 模型负责把声音转成文字；Codex 接收识别后的文本，
+通过你的 ChatGPT 账号完成润色，需要网络连接。
+
+**[从本 fork 的 Releases 下载 Windows 安装包](https://github.com/yingjinghuang/Voconly/releases/latest)**
+
+选择带版本号的 **Voconly_*_x64-setup.exe**。无需去 Actions 寻找临时构建包，也无需自行编译分支。
+今后更新 Codex 分支请使用这里的 Releases。安装与设置步骤见[本版发布说明](release/codex/codex-v0.5.32.md)。
+
+下面保留上游项目的一般介绍。“完全本地”和“无额度限制”等描述适用于本地模型；
+选择 Codex 润色时，需要使用你的账号并遵循其额度。上游下载包不包含本 fork 的 Codex 改动。
+
+---
+
 **开源、本地优先的 Wispr Flow 替代方案 —— 支持 Windows 和 macOS。**
 
 **自然地说话，Voconly 在本地完成转录、用 AI 润色，并把成品文字直接送到你的光标处——在任何应用中。**
@@ -8,7 +24,7 @@
 
 ![Voconly Demo](demo-cn.webp)
 
-[立即下载](https://github.com/xinkyle/Voconly/releases) · [官网](https://www.voconly.com) · [English](README.md)
+[下载 Codex Windows 版](https://github.com/yingjinghuang/Voconly/releases/latest) · [官网](https://www.voconly.com) · [English](README.md)
 
 ---
 
@@ -101,7 +117,7 @@ Voconly 把语音变成**成品文字**。
 
 ## 60 秒上手
 
-1. **下载** Voconly → [Releases](https://github.com/xinkyle/Voconly/releases)
+1. **下载** Codex Windows 版 → [本 fork 的 Releases](https://github.com/yingjinghuang/Voconly/releases/latest)
    > ⚠️ **安装提示：**
    > - **Windows：** 如提示"Windows 已保护你的电脑"，点击"更多信息"→"仍要运行"。[了解更多](https://www.voconly.com/zh/faq/#windows-prompt)
    > - **macOS：** 如提示"安装文件已损坏"，在终端运行 `xattr -cr /Applications/voconly.app`。[了解更多](https://www.voconly.com/zh/faq/#macos-damaged)

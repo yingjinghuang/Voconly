@@ -3,6 +3,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { createLogger } from './log';
+import { CODEX_RELEASES_URL } from './distribution';
 
 const log = createLogger('updater');
 
@@ -80,6 +81,11 @@ export async function getUpdateState(): Promise<UpdateState> {
  * @param language 当前语言，用于选择下载源（中文用户用 Gitee，其他用 GitHub）
  */
 export async function checkForUpdates(language?: string): Promise<UpdateCheckResult> {
+  if (CODEX_RELEASES_URL) {
+    // An upstream installer would remove this fork's Codex integration.
+    // Keep signed updater verification intact and offer manual fork releases.
+    return { hasUpdate: false, currentVersion: await getCurrentVersion() };
+  }
   log.info('[Updater] Checking for updates (V2)...');
 
   try {
