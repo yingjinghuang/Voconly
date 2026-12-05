@@ -8,8 +8,8 @@ if [[ ! "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   exit 1
 fi
 if [[ "$RELEASE_FROM_BRANCH" == "true" ]]; then
-  if [[ "$GITHUB_REF" != "refs/heads/feature/codex-provider-mvp" ]]; then
-    echo "Branch releases are only allowed from the reviewed Codex feature branch." >&2
+  if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+    echo "Branch releases are only allowed from the canonical main branch." >&2
     exit 1
   fi
 elif [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
@@ -76,7 +76,7 @@ gh release create "$RELEASE_TAG" \
   --repo "$GITHUB_REPOSITORY" \
   --verify-tag \
   --target "$GITHUB_SHA" \
-  --title "Voconly Codex for Windows $RELEASE_VERSION" \
+  --title "Voconly Extended for Windows $RELEASE_VERSION" \
   --notes-file "$notes_file" \
   --draft
 
@@ -87,5 +87,5 @@ gh release edit "$RELEASE_TAG" \
   --latest \
   --verify-tag
 
-printf '## Codex Windows release published\n\nhttps://github.com/%s/releases/tag/%s\n' \
+printf '## Voconly Windows release published\n\nhttps://github.com/%s/releases/tag/%s\n' \
   "$GITHUB_REPOSITORY" "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
