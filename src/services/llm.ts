@@ -306,6 +306,14 @@ export async function checkProviderConnection(
   return invoke<LlmHealthResponse>('check_provider_connection', { providerId, baseUrl, apiKey });
 }
 
+/**
+ * Start Codex's official ChatGPT browser sign-in flow.
+ * @returns Authorization URL that should be opened in the system browser.
+ */
+export async function startCodexChatgptLogin(): Promise<string> {
+  return invoke<string>('codex_start_chatgpt_login');
+}
+
 // ============== Provider 模型缓存 API ==============
 
 /**
@@ -347,6 +355,7 @@ export default {
   deleteProviderConfig,
   fetchProviderModels,
   checkProviderConnection,
+  startCodexChatgptLogin,
   // Provider model cache
   getCachedProviderModels,
   refreshProviderModels,

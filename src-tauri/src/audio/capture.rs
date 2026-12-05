@@ -37,8 +37,14 @@ const HARD_THRESHOLD_SECS: f64 = 15.0;
 // ============================================================================
 
 /// Partial 识别触发间隔（样本数）
-/// 4000 样本 @ 16kHz = 0.25 秒
+/// 4000 样本 @ 16kHz = 0.25 秒。
+/// Batch 模型（例如 Qwen3-ASR）不应在录音过程中按这个频率反复跑完整识别；
+/// 否则单 Worker 会被旧 Partial 占满，录音结束后 Final 还要排队等待。
 const PARTIAL_INTERVAL_SAMPLES: usize = 4000;
+
+/// Batch 模型的实时 Partial 预览。
+/// 关闭后仍保留 VAD 停顿 Final 与录音结束 Final，但不再每 250ms 重跑整段 ASR。
+const ENABLE_BATCH_PARTIAL_PREVIEW: bool = false;
 
 /// 最大并行识别任务数
 /// 单 Worker 模式：避免多线程竞争 Session 锁
@@ -147,35 +153,63 @@ impl PendingTaskQueue {
     fn push(&mut self, task: RecognitionTask) {
         let segment_index = task.segment_index;
 
-        // 查找同 segment_index 的任务
-        for i in 0..self.tasks.len() {
-            if self.tasks[i].segment_index == segment_index {
-                // 找到了同 index 的任务，替换
-                self.tasks[i] = task;
-                log::debug!(
-                    "[Queue] Replaced task with same index: {}, queue size: {}",
-                    segment_index,
-                    self.tasks.len()
-                );
+        // Final transcription is lossless. Queue pressure may discard partial
+        // previews, but it must never discard a completed speech segment.
+        if task.kind == RecognitionKind::Final {
+            self.tasks.retain(|queued| queued.segment_index != segment_index);
+            if self.tasks.len() >= self.max_size {
+                if let Some(pos) = self
+                    .tasks
+                    .iter()
+                    .rposition(|queued| queued.kind == RecognitionKind::Partial)
+                {
+                    self.tasks.remove(pos);
+                }
+            }
+            self.tasks.push(task);
+            return;
+        }
+
+        // Partials are best-effort: keep only the newest partial per segment and
+        // never overwrite a queued final.
+        if let Some(i) = self.tasks.iter().position(|queued| {
+            queued.segment_index == segment_index && queued.kind == RecognitionKind::Partial
+        }) {
+            self.tasks[i] = task;
+            return;
+        }
+        if self.tasks.iter().any(|queued| {
+            queued.segment_index == segment_index && queued.kind == RecognitionKind::Final
+        }) {
+            return;
+        }
+
+        if self.tasks.len() >= self.max_size {
+            if let Some(pos) = self
+                .tasks
+                .iter()
+                .rposition(|queued| queued.kind == RecognitionKind::Partial)
+            {
+                self.tasks.remove(pos);
+            } else {
                 return;
             }
         }
 
-        // 没找到同 index 的任务
-        if self.tasks.len() >= self.max_size {
-            // 队列满，替换尾部
-            self.tasks.pop();
-            log::debug!("[Queue] Queue full, replaced tail task");
-        }
-
         self.tasks.push(task);
-        log::debug!("[Queue] Added new task, queue size: {}", self.tasks.len());
     }
 
-    /// 取出下一个任务（从头部）
+    /// Prioritize final segments over partial previews.
     fn pop(&mut self) -> Option<RecognitionTask> {
         if self.tasks.is_empty() {
-            None
+            return None;
+        }
+        if let Some(pos) = self
+            .tasks
+            .iter()
+            .position(|task| task.kind == RecognitionKind::Final)
+        {
+            Some(self.tasks.remove(pos))
         } else {
             Some(self.tasks.remove(0))
         }
@@ -642,7 +676,9 @@ fn run_consumer(
                     }
                 }
             } else {
-                log::error!("[Partial/Final] AppServices not available");
+                let error = "Speech recognition service is unavailable";
+                log::error!("[Partial/Final] {}", error);
+                super::streaming::emit_streaming_error(&app_handle, error);
                 String::new()
             };
 
@@ -774,7 +810,10 @@ fn run_consumer(
                         total_samples_processed += added_len;
 
                         // ===== Partial/Final: Partial 识别触发 =====
-                        if speech_started && total_samples_processed >= next_partial_sample {
+                        if ENABLE_BATCH_PARTIAL_PREVIEW
+                            && speech_started
+                            && total_samples_processed >= next_partial_sample
+                        {
                             log::debug!("[Partial/Final] Partial trigger condition met: total_samples={}, next_partial={}",
                                 total_samples_processed, next_partial_sample);
 
@@ -1033,7 +1072,29 @@ fn run_consumer(
                         }
                     }
 
-                    if let Some(services) = app_handle.try_state::<crate::config::AppServices>() {
+                    // API ASR has provider priority over any previously selected local model.
+                    // Without this guard, a downloaded local model that supports native streaming
+                    // could start StreamRouter and silently bypass the API setting.
+                    let api_asr_enabled = app_handle
+                        .try_state::<crate::config::AppServices>()
+                        .and_then(|services| {
+                            services
+                                .config
+                                .lock()
+                                .ok()
+                                .map(|config| config.asr_api.enabled)
+                        })
+                        .unwrap_or(false);
+
+                    if api_asr_enabled {
+                        use_streaming_channel = false;
+                        stream_router = None;
+                        log::info!(
+                            "[Capture] API ASR enabled; skipping local streaming capability detection"
+                        );
+                    } else if let Some(services) =
+                        app_handle.try_state::<crate::config::AppServices>()
+                    {
                         if let Some(model_manager_guard) = services.model_manager.lock().ok() {
                             if let Some(model_manager) = model_manager_guard.as_ref() {
                                 // 获取场景对应的模型路径（仅 GGUF 模型）
@@ -1227,7 +1288,9 @@ fn run_consumer(
                         // 等待所有识别任务完成（包括队列中的和正在执行的）
                         // 必须同时检查：1) 队列非空 2) 有活跃线程
                         // 否则队列中的任务可能永远不会被启动
-                        let max_wait = std::time::Duration::from_secs(10); // 增加到 10 秒
+                        // Long recordings may leave multiple final segments queued.
+                        // The previous 10s ceiling silently abandoned the tail.
+                        let max_wait = std::time::Duration::from_secs(300);
                         let start = std::time::Instant::now();
                         let mut last_log_time = start;
 

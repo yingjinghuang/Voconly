@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Scene, GlobalModelConfig, ProviderWithConfig } from '../types';
+import type { Scene, GlobalModelConfig, ProviderWithConfig, AsrApiConfig, AsrApiIssue } from '../types';
 import { getFullModelId } from '../types';
 import type { DownloadProgress } from '../services/downloader';
 import { extractShortcutFromEvent, parseShortcutForDisplay, formatShortcut } from '../utils/keyboard';
@@ -94,12 +94,16 @@ function formatDuration(seconds: number): string {
 interface HomePanelV2Props {
   scenes?: Scene[];
   globalModelConfig?: GlobalModelConfig;
+  asrApi?: AsrApiConfig;
+  asrApiIssue?: AsrApiIssue | null;
+  onClearAsrApiIssue?: () => void;
   modelQuantPrefs?: Record<string, string>;
   downloadStates?: Record<string, { downloading: boolean; progress?: DownloadProgress }>;
   onDownload?: (model: any) => void;
   onDownloadCancel?: (modelId: string) => void;
   onGlobalModelConfigChange?: (config: GlobalModelConfig) => void;
   onNavigateToSettings?: () => void;
+  onNavigateToAsrSettings?: () => void;
   onNavigateToLlmSettings?: () => void;
   tryRegisterShortcut?: (shortcut: string, sceneId: string) => Promise<{ success: boolean; errorType?: string; error?: string }>;
   checkConflict?: (shortcut: string, excludeSceneId?: string) => string | null;
@@ -115,12 +119,16 @@ interface HomePanelV2Props {
 export default function HomePanelV2({
   scenes = [],
   globalModelConfig,
+  asrApi,
+  asrApiIssue,
+  onClearAsrApiIssue,
   modelQuantPrefs = {},
   downloadStates = {},
   onDownload,
   onDownloadCancel,
   onGlobalModelConfigChange,
   onNavigateToSettings: _onNavigateToSettings,
+  onNavigateToAsrSettings,
   onNavigateToLlmSettings,
   tryRegisterShortcut,
   checkConflict,
@@ -315,6 +323,13 @@ export default function HomePanelV2({
     let mounted = true;
 
     const checkModelLoadStatus = async () => {
+      if (asrApi?.enabled) {
+        setAsrLoading(false);
+        setAsrModelLoaded(true);
+        setAsrLoadError(null);
+        return;
+      }
+
       const modelId = globalModelConfig?.asrModel
         ? getFullModelId(globalModelConfig.asrModel)
         : '';
@@ -357,7 +372,7 @@ export default function HomePanelV2({
     return () => {
       mounted = false;
     };
-  }, [globalModelConfig?.asrModel]);
+  }, [globalModelConfig?.asrModel, asrApi?.enabled]);
 
   // 监听模型卸载事件（闲置自动卸载）
   useEffect(() => {
@@ -808,10 +823,18 @@ export default function HomePanelV2({
   }, []);
 
   // 获取全局 ASR 模型信息
+  const usingApiAsr = asrApi?.enabled === true;
   const asrModelId = globalModelConfig?.asrModel ? getFullModelId(globalModelConfig.asrModel) : '';
   const asrModelBaseName = asrModelId ? getModelName(asrModelId, asrModels) : t('home.noAsrModelSelected');
   const asrModelQuant = asrModelId ? getModelQuant(asrModelId, asrModels, t) : null;
-  const asrModelName = asrModelQuant ? `${asrModelBaseName} (${asrModelQuant})` : asrModelBaseName;
+  const localAsrModelName = asrModelQuant ? `${asrModelBaseName} (${asrModelQuant})` : asrModelBaseName;
+  const asrModelName = usingApiAsr ? `API · ${asrApi?.model || 'gpt-transcribe'}` : localAsrModelName;
+  const asrApiIssueLabel = asrApiIssue
+    ? t(`home.asrApiIssueKind.${asrApiIssue.kind}`)
+    : '';
+  const asrApiIssueTime = asrApiIssue
+    ? new Date(asrApiIssue.occurredAt).toLocaleString(i18n.language)
+    : '';
 
   // 获取全局 LLM 配置信息
   const llmConfig = globalModelConfig?.llm;
@@ -896,12 +919,19 @@ export default function HomePanelV2({
         <div className="flex items-center gap-2 mt-4">
           <button
             id="asr-model-button"
-            onClick={() => setSelectingSceneId('global')}
+            onClick={() => usingApiAsr ? onNavigateToAsrSettings?.() : setSelectingSceneId('global')}
             className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-gray-100 border border-gray-200 text-gray-600 text-xs rounded-lg"
           >
             <AsrIcon className="w-3 h-3 text-gray-800" />
+            <span className="font-medium text-gray-500">{t('home.asrBadgeLabel')}</span>
+            <span className="text-gray-300">·</span>
             <span>{asrModelName}</span>
-            {asrLoading ? (
+            {usingApiAsr ? (
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${asrApiIssue ? 'bg-red-500' : 'bg-emerald-500'}`}
+                title={asrApiIssue ? t('home.asrApiIssueDetected') : t('home.asrApiHealthy')}
+              />
+            ) : asrLoading ? (
               // 加载中：三个点依次闪烁的动画
               <span className="inline-flex items-center gap-0.5">
                 <span className="w-1 h-1 rounded-full bg-gray-500 animate-loading-dot" style={{ animationDelay: '0ms' }} />
@@ -933,6 +963,8 @@ export default function HomePanelV2({
             }`}
           >
             <LlmIcon className={`w-3 h-3 ${llmEnabled ? 'text-gray-800' : 'text-gray-400'}`} />
+            <span className={`font-medium ${llmEnabled ? 'text-gray-500' : 'text-gray-400'}`}>{t('home.aiPolishBadgeLabel')}</span>
+            <span className="text-gray-300">·</span>
             <span>{llmModelName}</span>
             {hasLlmConfig && (
               <span className={`w-1.5 h-1.5 rounded-full ${llmEnabled ? 'bg-emerald-500' : 'bg-gray-400'}`} />
@@ -954,6 +986,58 @@ export default function HomePanelV2({
             </button>
           )}
         </div>
+
+        {usingApiAsr && asrApiIssue && (
+          <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-left">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600">
+                <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v3.75m0 3.75h.008v.008H12v-.008zM10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+                </svg>
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="text-sm font-semibold text-red-800">{t('home.asrApiIssueTitle')}</span>
+                  <span className="rounded-md bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700">{asrApiIssueLabel}</span>
+                  <span className="text-[11px] text-red-500">{asrApiIssueTime}</span>
+                </div>
+
+                <p className="mt-1 text-xs text-red-700">{t('home.asrApiIssueDescription')}</p>
+
+                <div className="mt-2 rounded-lg border border-red-100 bg-white/70 px-2.5 py-2">
+                  <p className="break-words font-mono text-[11px] leading-4 text-red-800" title={asrApiIssue.message}>
+                    {asrApiIssue.message}
+                  </p>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-red-600">
+                  {asrApiIssue.model && (
+                    <span>{t('home.asrApiIssueModel')}: <span className="font-medium">{asrApiIssue.model}</span></span>
+                  )}
+                  {asrApiIssue.baseUrl && (
+                    <span className="max-w-full truncate">{t('home.asrApiIssueEndpoint')}: <span className="font-medium">{asrApiIssue.baseUrl}</span></span>
+                  )}
+                </div>
+
+                <div className="mt-2.5 flex items-center gap-2">
+                  <button
+                    onClick={onNavigateToAsrSettings}
+                    className="rounded-lg bg-red-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-red-700"
+                  >
+                    {t('home.asrApiIssueOpenSettings')}
+                  </button>
+                  <button
+                    onClick={onClearAsrApiIssue}
+                    className="rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-50"
+                  >
+                    {t('home.asrApiIssueClear')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* 场景快捷键 - 主角区域 */}

@@ -1,189 +1,159 @@
-# Voconly — 语音进，文字出，搞定。
+# Voconly — 本地 / API 语音识别 + 可选 Codex 润色
 
-**开源、本地优先的 Wispr Flow 替代方案 —— 支持 Windows 和 macOS。**
+本仓库是 [xinkyle/Voconly](https://github.com/xinkyle/Voconly) 的长期维护 fork。
+在保留 Voconly 本地优先语音输入能力的基础上，现在这一版已经形成了一套完整的正式链路：**本地 ASR 或 API ASR → 可选 Codex / 其他 LLM 润色 → 文字直接输入当前应用**。
 
-**自然地说话，Voconly 在本地完成转录、用 AI 润色，并把成品文字直接送到你的光标处——在任何应用中。**
+> 当前主要支持平台：**Windows 10 / 11（x64）**
 
-无云端。无额度限制。无需复制粘贴。
+**[下载最新 Windows 安装包](https://github.com/yingjinghuang/Voconly/releases/latest)**
 
-![Voconly Demo](demo-cn.webp)
+## 这一版增加了什么
 
-[立即下载](https://github.com/xinkyle/Voconly/releases) · [官网](https://www.voconly.com) · [English](README.md)
+当前主链路：
 
----
-
-## 你的思绪，比手指快得多
-
-说话是本能，打字却很慢。大多数灵感，都死在这两者之间的空隙里。
-
-Voconly 填平了这个空隙——尽情地说，让 AI 负责整理。
-
----
-
-## 大多数语音工具止步于"转文字"，Voconly 不止于此。
-
-传统语音工具把语音变成一段转录稿——然后你复制、粘贴、再编辑。
-
-Voconly 把语音变成**成品文字**。
-
- **自然地说话**
-↓
- **本地转录**
-↓
- **AI 理解并润色**
-↓
- **成品文字出现在你的光标处**
-
-不用切换窗口。不用复制粘贴。文字直接落在你正在输入的地方。
-
-**两种结束方式，一键完成：**
-
-- **按一下开始 → 再按一下结束：** 完整流程，输出 AI 润色后的文字
-- **按一下开始 → 双击结束：** 跳过 AI，直接输出原始转录
-
----
-
-## 同一条嗓子，不同的意图。
-
-同一句话，可以有完全不同的用途——一个随手的想法、一封正式的邮件、一段翻译、一份会议纪要。
-
-为每种工作流指定一个快捷键，一键切换模式。
-
-| 模式 | 你说的是…… | 你得到的是…… |
-|---|---|---|
-| 📝 轻度润色 | "呃，我觉得这个方案其实还可以，就是有几个地方吧，可能还是得再改一下，尤其是时间安排，感觉有点长。" | "我觉得这个方案其实还可以，就是有几个地方可能还是得再改一下，尤其是时间安排，感觉有点长。" |
-| 💼 专业润色 | "呃，我觉得这个方案其实还可以，就是有几个地方吧，可能还是得再改一下，尤其是时间安排，感觉有点长。" | "整体来看，这个方案是可行的，但部分环节仍需进一步优化，尤其是当前的时间安排偏长。" |
-| 🌐 翻译 | "嗯，我觉得这个方案整体还是不错的，就是时间周期有点长，我们是不是可以再优化一下？" | "I think the plan is pretty good overall, but the timeline is a bit too long. Maybe we could optimize it a little further. "|
-| 🗂️ 会议秘书 | 会议讨论 | 带要点的结构化纪要 |
-| 🛠️ 自定义 | 任何内容 | 你自己的提示词，你自己的处理逻辑 |
-
-每种模式拥有自己的**快捷键和处理提示词**，而 ASR 模型和 LLM 供应商在所有模式间通用。
-
-> 按下设定的键开始说话，再按一次即可结束。
-
----
-
-## 为日常使用而生
-
-**⚡ 边说边见文字**
-无论使用哪种 ASR 模型，Voconly 都能给你带来实时的转录体验。说话时文字逐句出现——说完的那一刻，结果已经就绪。没有转圈等待，没有尴尬的停顿。
-
-**♾️ 长时间连续口述，也能保持稳定转录**
-无论说几分钟还是几小时，Voconly 都针对长时转录进行了优化，避免随着录音持续时间增加而出现明显的准确度衰减。
-
-**📍 只要能打字的地方，就能用 Voconly**
-浏览器、Word、Notion、VS Code、微信、邮箱客户端——只要能打字，Voconly 就能工作。
-
----
-
-## 为什么选择 Voconly？
-
-|  | Voconly | 传统听写工作流 |
-|---|---|---|
-| 🔒 隐私 | 语音绝不出你的设备 | 经常被上传到云端 |
-| ♾️ 限制 | 开源 + 本地运行 + 没有云端额度 | 免费额度或订阅制 |
-| ✨ 输出 | 成品级润色文字 | 原始转录稿 |
-| 🔁 流程 | 直接出现在光标处 | 复制 → 粘贴 → 编辑 |
-| ⏱️ 长时使用 | 数小时保持稳定 | 准确度可能随时间下降 |
-| 🧩 模型 | 自由选择喜欢的模型 | 被锁定在单一服务商 |
-
----
-
-## 使用你喜欢的模型
-
-你不必被绑定在某一家 AI 服务商上。可以选择完全本地的工作流，也可以接入你喜欢的云端模型。
-
-- **语音识别（ASR）：** Whisper · SenseVoice · Parakeet · Qwen-ASR
-- **大语言模型（LLM）：** Ollama（本地）+ 主流云端 API 服务商
-- **音频格式：** WAV · MP3 · M4A · OGG · FLAC（纯 Rust 处理，无需 ffmpeg）
-
----
-
-## 60 秒上手
-
-1. **下载** Voconly → [Releases](https://github.com/xinkyle/Voconly/releases)
-   > ⚠️ **安装提示：**
-   > - **Windows：** 如提示"Windows 已保护你的电脑"，点击"更多信息"→"仍要运行"。[了解更多](https://www.voconly.com/zh/faq/#windows-prompt)
-   > - **macOS：** 如提示"安装文件已损坏"，在终端运行 `xattr -cr /Applications/voconly.app`。[了解更多](https://www.voconly.com/zh/faq/#macos-damaged)
-2. **启动**——选择一个推荐模型
-3. **按下快捷键开始说话**——再按一次输出润色文字，双击输出原始转录
-
-就这么多。
-
-**从源码构建（Windows）：**
-
-```powershell
-.\setup.ps1        # 检查并安装依赖
-.\start-dev.ps1    # 启动开发服务器
-没有 GPU / 不想装 Vulkan SDK？使用 .\setup.ps1 -SkipVulkan（CPU 模式）。建议使用 GPU 以获得最佳速度。
+```text
+麦克风 / 音频文件
+        ↓
+语音识别
+  ├─ 本地 ASR
+  │   Whisper / SenseVoice / Parakeet / Qwen-ASR
+  └─ API ASR
+      OpenAI-compatible /audio/transcriptions
+      默认模型：gpt-transcribe
+        ↓
+可选文字处理
+  ├─ Codex app-server（使用 ChatGPT 登录）
+  ├─ Ollama / 本地 LLM
+  └─ 其他已配置的 LLM Provider
+        ↓
+成品文字直接输入当前光标位置
 ```
 
-平台支持
+本 fork 目前的主要扩展包括：
 
-| 平台 | 状态 |
-| --- | --- |
-| Windows 10 / 11 | ✅ 可用 |
-| macOS (Apple Silicon) | ✅ 可用 |
-| Linux | — 暂无计划 |
+- **API 语音识别**：可配置 endpoint、模型、API Key 和超时时间。
+- **确定性的 ASR 路由**：启用 API ASR 后，本地 streaming ASR 不会再悄悄接管。
+- **首页持久 API 健康状态**：失败时记录错误类型、原始错误摘要、时间、模型和 endpoint。
+- **Codex 文字润色**：通过常驻 `codex app-server` 使用 ChatGPT/Codex 登录态，不要求为“润色”这一步单独填写 API Key。
+- **长语音可靠性**：Final segment 优先且不丢失，后台积压时允许牺牲 Partial 预览，但不牺牲最终文本。
+- 独立、可追溯的 **Windows Release 流水线**：每个安装包都记录源 commit 并附带 SHA-256。
 
-## 路线图
+## 快速开始
 
-### 已完成
+1. 从 [Releases](https://github.com/yingjinghuang/Voconly/releases/latest) 下载最新的 **`Voconly_*_x64-setup.exe`**。
+2. 选择语音识别方式：
+   - **本地 ASR**：适合离线、本地优先场景。
+   - **API ASR**：调用远程转写接口。默认 OpenAI-compatible 配置：
+     - endpoint：`https://api.openai.com/v1`
+     - 模型：`gpt-transcribe`
+3. 可选配置文字润色：
+   - **Codex**：登录 ChatGPT/Codex，使用 Codex app-server。
+   - 或选择其他本地 / 云端 LLM Provider。
+4. 为场景设置快捷键：按一次开始说话，再按一次结束。
+5. 如果只要原始转写、不需要 LLM 润色，可以双击结束快捷键。
 
--   本地 ASR：Whisper / SenseVoice / Parakeet / Qwen-ASR
+## 本地 ASR 与 API ASR
 
--   所有模型的实时转写
+| 能力 | 本地 ASR | API ASR |
+|---|---|---|
+| 音频是否离开设备 | 否 | 是，会发送到配置的 endpoint |
+| 是否需要网络 | 否 | 是 |
+| 是否产生独立 API 费用 | 否 | 取决于服务商 |
+| 模型 | Whisper、SenseVoice、Parakeet、Qwen-ASR | OpenAI-compatible 转写模型 |
+| 首页 API 健康诊断 | — | 有 |
+| 适合 | 隐私 / 离线 | 远程模型速度或质量更合适的场景 |
 
--   长时转写无漂移
+启用 API ASR 后，它会明确优先于本地 ASR；此时不需要下载或加载本地语音模型。
 
--   LLM 后处理：快速笔记 / 专业 / 翻译 / 会议 / 自定义
+## Codex 润色
 
--   单键快捷键模式，可选 AI 处理
+Codex 是**语音识别之后的文字处理步骤**，和 ASR 是两层独立能力。
 
--   Windows 应用
+Voconly 会保持一个常驻的 `codex app-server`，复用用户现有的 ChatGPT/Codex 登录态。每次口述使用独立的临时 thread，避免不同语句共享上下文。
 
--   macOS 应用（Apple Silicon）
+因此现在很推荐的一套组合就是：
 
+```text
+OpenAI API ASR（语音 → 原始文字）
+        ↓
+Codex / ChatGPT 登录态（原始文字 → 润色文字）
+        ↓
+当前应用
+```
 
-### 即将推出
+API ASR 使用的 OpenAI API Key，和 Codex 润色使用的 ChatGPT/Codex 登录，是两套独立凭据。
 
--   更多 ASR 模型和 LLM 服务商
-    
+## API 异常诊断
 
-### 为何开源？
+API 语音识别失败后，首页会持续显示 **「API 语音识别异常」** 状态卡，记录：
 
-我构建 Voconly 是因为我想要一个真正属于自己的语音工具：
+- API Key / 认证错误；
+- 额度不足 / 限流；
+- 请求超时；
+- 模型或 endpoint 不存在；
+- 请求格式 / 接口不兼容；
+- 网络 / TLS 错误；
+- 后端原始错误摘要、发生时间、模型和 endpoint。
 
--   没有订阅配额
-    
--   默认不上传任何音频
-    
--   不依赖单一公司
-    
--   没有我无法控制的黑盒
-    
+这个状态不会因为浮窗消失、按错快捷键或切换页面而丢失。下一次 API 转写成功后自动恢复正常，也可以手动清除。
 
-所以我把它开源了。
+## 隐私与计费边界
 
-Voconly 也是我关于“今天一个人 + AI 能构建出什么”的一次实验。如果它对你有帮助，一颗 ⭐ 对我意义重大。
+这一版同时支持本地和云端路径，因此隐私取决于你的配置：
 
-### 贡献
+- **本地 ASR**：音频留在本机。
+- **API ASR**：音频会发送到你配置的转写 endpoint。
+- **本地 LLM**：文字处理留在本机。
+- **Codex / 云端 LLM**：识别后的文字会发送到对应服务。
 
-欢迎提交问题、想法和 PR —— 让我们一起探索 AI 时代的生产力。
+ChatGPT/Codex 订阅与 OpenAI API 计费彼此独立。ChatGPT/Codex 登录正常，不代表 OpenAI API 自动拥有余额。
 
-### 许可证
+## 长语音处理
 
-MIT License —— 版权所有 (c) 2026 Xing Yong
+后台识别队列现在明确区分 Partial 和 Final：
 
-### 关于
+- Final segment 不丢失，并优先处理；
+- 系统积压时允许替换 / 丢弃旧 Partial；
+- 停止录音后会等待剩余 Final，而不是沿用旧的短等待窗口。
 
-由 Xing Yong（老幸.AI - 公众号同名）构建 —— 探索一个简单的问题：  
-今天一个人能用 AI 构建出什么？  
-Voconly 是这些实验中的一个。  
-📧 laoxingai@139.com
+设计原则是：**可以牺牲实时预览，但不能因为后台积压导致最终文字缺段。**
 
-<img src="public/wechat-group.png" alt="意见交流群二维码" width="200" />
+## 从源码构建
 
-### 技术栈
+Windows：
 
-Tauri 2.0 · React + TypeScript · Rust · Whisper.cpp · Symphonia
+```powershell
+.\setup.ps1
+.\start-dev.ps1
+```
+
+没有 Vulkan GPU 时：
+
+```powershell
+.\setup.ps1 -SkipVulkan
+```
+
+正式 Release 流程会构建 Rust / GPU 后端、运行 Codex protocol/process tests、生成 Tauri NSIS 安装包，并校验安装包来源 commit 和 SHA-256。
+
+发布说明见 [release/codex/README.md](release/codex/README.md)，整体架构见 [docs/FORK_ARCHITECTURE.md](docs/FORK_ARCHITECTURE.md)。
+
+## 分支策略
+
+- **`main`**：本 fork 的正式主分支，也是未来 Release 的唯一常规来源。
+- 过去用于 API ASR / Codex 验证的实验与备份分支只保留历史用途，不再作为发布分支。
+
+## 与上游的关系
+
+本仓库仍然是 [xinkyle/Voconly](https://github.com/xinkyle/Voconly) 的 GitHub fork。上游提供原始 Voconly 与本地优先基础；本 fork 继续维护 API ASR、Codex 集成、错误诊断、长语音可靠性以及自己的 Windows Release 流程。
+
+以后同步上游时，应当**审阅并选择性合并**，而不是直接覆盖本 fork 的 ASR 路由、诊断和发布逻辑。
+
+## License 与署名
+
+MIT License。
+
+原始 Voconly 的版权与署名仍归上游项目及作者 Xing Yong。本仓库的 fork 扩展由 Yingjing Huang 与贡献者继续维护。
+
+---
+
+[English](README.md) · [最新 Release](https://github.com/yingjinghuang/Voconly/releases/latest) · [上游 Voconly](https://github.com/xinkyle/Voconly)

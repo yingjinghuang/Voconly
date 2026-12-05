@@ -1,187 +1,159 @@
-﻿# Voconly — Voice in. Text out. Done.
+# Voconly — local or API speech recognition, with optional Codex polishing
 
-**Speak naturally. Voconly transcribes locally, refines with AI, and puts finished text right at your cursor — in any app.**
+This repository is a maintained fork of [xinkyle/Voconly](https://github.com/xinkyle/Voconly).
+It keeps Voconly's local-first voice typing workflow and extends it with a production path that supports both **local ASR** and **API ASR**, plus **Codex/ChatGPT-based text polishing**.
 
-No cloud. No quota. No copy-paste.
+> Current primary platform: **Windows 10 / 11 (x64)**
 
-![Voconly Demo](demo-en.webp)
+**[Download the latest Windows installer](https://github.com/yingjinghuang/Voconly/releases/latest)**
 
-[Download](https://github.com/xinkyle/Voconly/releases) · [Website](https://www.voconly.com) · [中文文档](README_CN.md)
+## What this fork adds
 
----
+The current pipeline is:
 
-## Your Thoughts Move Faster Than Your Fingers
-
-Speaking is natural. Typing is slow. Most ideas die in the gap between them.
-
-Voconly closes that gap — speak freely, and let AI handle the cleanup.
-
----
-
-## Most Voice Tools Stop at Transcription. Voconly Doesn't.
-
-Traditional voice tools turn speech into a transcript — then you copy, paste, and edit.
-
-Voconly turns speech into **finished writing**.
-
- **Speak naturally**
-↓
- **Local transcription**
-↓
- **AI understands and refines**
-↓
- **Finished text appears at your cursor**
-
-No switching windows. No copy-paste. It lands exactly where you're typing.
-
-**Two ways to finish, one key:**
-
-- **Press to start → press again to stop:** full pipeline, AI-polished output
-- **Press to start → double-press to stop:** raw transcript, straight out — skip AI entirely
-
----
-
-## One Voice. Different Intentions.
-
-The same voice can mean different things — a quick thought, a professional email, a translation, a meeting summary. 
-
-Assign each workflow its own hotkey and switch modes with a single keystroke.
-
-| Mode | You say... | You get... |
-|---|---|---|
-| 📝 Light Polish | "I mean, I think this plan is actually pretty good, you know, it's just that the timeline is kind of a little too long, and maybe we could, like, make some adjustments and try to shorten it a bit." | "I think this plan is actually pretty good, it's just that the timeline is a little too long, and maybe we could make some adjustments and try to shorten it a bit." |
-| 💼 Professional Polish | "I mean, I think this plan is actually pretty good, you know, it's just that the timeline is kind of a little too long, and maybe we could, like, make some adjustments and try to shorten it a bit." | "I think this plan is solid overall, but the current timeline is a bit too long. We could make some adjustments to shorten it.
-" |
-| 🌐 Translate | "I think the plan is pretty good overall, but the timeline is a bit too long. Maybe we could optimize it a little further." | "嗯，我觉得这个方案整体其实还不错，就是这个时间周期吧，感觉还是有点长，我们是不是可以再优化一下？" |
-| 🗂️ Meeting Secretary | Meeting discussion | Structured summary with key points |
-| 🛠️ Custom | Anything | Your own prompt, your own logic |
-
-Each mode has its own **hotkey and processing prompt**, while your ASR model and LLM provider work across all modes.
-
-> Press the assigned key to start speaking, then press it again to finish.
-
----
-
-## Built for Everyday Use
-
-**⚡ See your words as you speak**
-No matter which ASR model you use, Voconly gives you a live transcription experience. Text appears while you speak — and it's ready the moment you stop. No spinner. No waiting.
-
-**♾️ Dictate for hours, stay in the flow**
-Speak for minutes or hours with a transcription experience built for long sessions.
-
-**📍 Works everywhere you can type**
-Browsers, Word, Notion, VS Code, WeChat, your email client — if you can type there, Voconly works there.
-
----
-
-## Why Voconly?
-
-|  | Voconly | Traditional dictation workflow |
-|---|---|---|
-|  Privacy | Audio never leaves your device | Often uploaded to the cloud |
-|  Limits | Unlimited. No quotas. | Free quotas or subscriptions |
-|  Output | Finished, polished text | Raw transcript |
-|  Workflow | Appears at your cursor | Copy → paste → edit |
-|  Long sessions | Stable for hours | Accuracy may degrade over time |
-|  Models | Choose the ones you prefer | Locked into one provider |
-
----
-
-## Use the Models You Prefer
-
-You're not locked into a single AI stack. Choose between fully local workflows or connect your preferred cloud models.
-
-- **ASR:** Whisper · SenseVoice · Parakeet · Qwen-ASR
-- **LLM:** Ollama (local) + major cloud API providers
-- **Audio formats:** WAV · MP3 · M4A · OGG · FLAC (pure Rust processing, no ffmpeg required)
-
----
-
-## Get Started in 60 Seconds
-
-1. **Download** Voconly → [Releases](https://github.com/xinkyle/Voconly/releases)
-   > ⚠️ **Installation notes:**
-   > - **Windows:** If you see "Windows protected your PC", click "More info" → "Run anyway". [Learn more](https://www.voconly.com/zh/faq/#windows-prompt)
-   > - **macOS:** If you see "app is damaged", run `xattr -cr /Applications/voconly.app` in Terminal. [Learn more](https://www.voconly.com/zh/faq/#macos-damaged)
-2. **Launch** it — pick a recommended model
-3. **Press hotkey and start talking** — press again for polished text, double-press for raw transcript
-
-That's it.
-
-**Build from source (Windows):**
-
-```powershell
-.\setup.ps1        # check & install dependencies
-.\start-dev.ps1    # start dev server
-No GPU / no Vulkan SDK? Use .\setup.ps1 -SkipVulkan (CPU mode). GPU recommended for best speed.
+```text
+Microphone / audio file
+        ↓
+Speech recognition
+  ├─ Local ASR
+  │   Whisper / SenseVoice / Parakeet / Qwen-ASR
+  └─ API ASR
+      OpenAI-compatible /audio/transcriptions
+      default model: gpt-transcribe
+        ↓
+Optional text processing
+  ├─ Codex app-server using ChatGPT login
+  ├─ Ollama / local LLM
+  └─ other configured LLM providers
+        ↓
+Finished text is inserted at the current cursor
 ```
 
-Platforms
-| Platform | Status |
-|----------|--------|
-| Windows 10 / 11 | ✅ Available |
-| macOS (Apple Silicon) | ✅ Available |
-| Linux | — Not planned |
+Major fork-specific improvements:
 
-## Roadmap
+- **API speech recognition** with configurable endpoint, model, key, and timeout.
+- **Deterministic ASR routing**: when API ASR is enabled, local streaming ASR cannot silently take over.
+- **Persistent API health diagnostics** on the home page, including error class, raw error summary, time, model, and endpoint.
+- **Codex text polishing** through a persistent `codex app-server`, reusing the user's ChatGPT/Codex login instead of requiring an API key for the polishing step.
+- **Long-recording reliability**: final ASR segments are prioritized and are not dropped when the recognition queue is under pressure.
+- A dedicated, reproducible **Windows release pipeline** with source-commit provenance and SHA-256 checksums.
 
-### Done
+## Quick start
 
--   Local ASR: Whisper / SenseVoice / Parakeet / Qwen-ASR
+1. Download the latest **`Voconly_*_x64-setup.exe`** from [Releases](https://github.com/yingjinghuang/Voconly/releases/latest).
+2. Choose a speech-recognition path:
+   - **Local ASR** for an offline/local-first workflow.
+   - **API ASR** for remote transcription. The default OpenAI-compatible configuration is:
+     - endpoint: `https://api.openai.com/v1`
+     - model: `gpt-transcribe`
+3. Optionally configure text polishing:
+   - **Codex**: sign in with ChatGPT/Codex and use the Codex app-server integration.
+   - or select another local/cloud LLM provider.
+4. Configure a scene shortcut, press once to start dictation, and press again to finish.
+5. Double-press the stop shortcut when you want the raw transcript and want to skip LLM polishing.
 
--   Real-time transcription for every model
+## Local ASR vs API ASR
 
--   Long-session transcription without drift
+| Capability | Local ASR | API ASR |
+|---|---|---|
+| Audio leaves the device | No | Yes, to the configured endpoint |
+| Network required | No | Yes |
+| Separate API billing | No | Depends on provider |
+| Models | Whisper, SenseVoice, Parakeet, Qwen-ASR | OpenAI-compatible transcription models |
+| Home-page API health diagnostics | — | Yes |
+| Best fit | Privacy/offline use | Faster or higher-quality remote ASR where available |
 
--   LLM post-processing: quick note / professional / translation / meeting / custom
+When API ASR is enabled, it takes priority over local ASR. You do not need to download or load a local speech model for that session.
 
--   Single-key hotkey modes with optional AI pass
+## Codex polishing
 
--   Windows app
+Codex is a **text-processing step**, separate from speech recognition.
 
--   macOS app (Apple Silicon)
+Voconly keeps a persistent `codex app-server` process and uses the user's ChatGPT/Codex authentication. Each dictation is processed in an isolated ephemeral thread so utterances do not share conversational context.
 
+This means a common setup is:
 
-### Coming soon
+```text
+OpenAI API ASR (audio → transcript)
+        ↓
+Codex via ChatGPT login (transcript → polished text)
+        ↓
+current application
+```
 
--   More ASR models and LLM providers
-    
+The OpenAI API key used for API ASR and the ChatGPT/Codex login used for polishing are independent credentials.
 
-### Why Open Source?
+## API diagnostics
 
-I built Voconly because I wanted a voice tool that felt truly mine:
+If API speech recognition fails, the home page keeps a persistent **API speech recognition issue** card. It records:
 
--   No subscription quotas
-    
--   No audio uploaded by default
-    
--   No dependency on a single company
-    
--   No black box I couldn't control
-    
+- authentication / API-key errors;
+- quota or rate-limit errors;
+- timeouts;
+- missing model or endpoint errors;
+- incompatible request errors;
+- network/TLS errors;
+- the backend error summary, occurrence time, model, and endpoint.
 
-So I open-sourced it.
+The warning survives float-panel dismissal and page switching. It clears automatically after a later successful API transcription, or can be cleared manually.
 
-Voconly is also my experiment in what one person + AI can build today. If it helps you, a ⭐ means a lot.
+## Privacy and billing
 
-### Contributing
+This fork supports both local and cloud paths, so privacy depends on your configuration:
 
-Issues, ideas, and PRs welcome — let's explore productivity in the AI era, together.
+- **Local ASR:** audio remains on the device.
+- **API ASR:** audio is sent to the configured transcription endpoint.
+- **Local LLM:** transcript processing remains local.
+- **Codex / cloud LLM:** transcript text is sent to the configured service.
 
-### License
+ChatGPT/Codex subscriptions and OpenAI API billing are separate. A working ChatGPT/Codex login does not automatically provide OpenAI API credit.
 
-MIT License — Copyright (c) 2026 Xing Yong
+## Long recordings
 
-### About
+The recognition queue distinguishes partial preview work from final transcription work:
 
-Built by Xing Yong (老幸.AI - 公众号同名) — exploring a simple question:  
-What can one person build with AI today?  
-Voconly is one of those experiments.  
-📧 laoxingai@139.com
+- final segments are lossless and prioritized;
+- old partial work may be dropped/replaced when necessary;
+- stopping a recording waits for pending final work instead of using the old short drain window.
 
-<img src="public/wechat-group.png" alt="Feedback Group QR Code" width="200" />
+The design favors correctness of the final text over perfect real-time preview when the recognizer falls behind.
 
-### Tech Stack
+## Build from source
 
-Tauri 2.0 · React + TypeScript · Rust · Whisper.cpp · Symphonia
+Windows development:
+
+```powershell
+.\setup.ps1
+.\start-dev.ps1
+```
+
+Without a Vulkan-capable GPU:
+
+```powershell
+.\setup.ps1 -SkipVulkan
+```
+
+The release workflow builds Rust/GPU backends, runs Codex protocol/process tests, builds the Tauri NSIS installer, and verifies installer provenance and SHA-256 before publishing.
+
+See [release/codex/README.md](release/codex/README.md) for the release procedure and [docs/FORK_ARCHITECTURE.md](docs/FORK_ARCHITECTURE.md) for the fork architecture.
+
+## Repository branches
+
+- **`main`** — canonical branch for this fork and the source of future releases.
+- historical backup/experiment branches may exist for earlier API-ASR development, but they are not release branches.
+
+## Relationship to upstream
+
+This repository remains a GitHub fork of [xinkyle/Voconly](https://github.com/xinkyle/Voconly). Upstream provides the original Voconly project and local-first foundation; this fork maintains additional API-ASR, Codex integration, diagnostics, long-recording reliability, and its own Windows release path.
+
+Upstream updates should be reviewed and selectively integrated rather than blindly replacing fork-specific routing, diagnostics, and release behavior.
+
+## License and attribution
+
+MIT License.
+
+Original Voconly copyright and attribution remain with the upstream project and its author, Xing Yong. Fork-specific modifications in this repository are maintained by Yingjing Huang and contributors.
+
+---
+
+[中文说明](README_CN.md) · [Latest release](https://github.com/yingjinghuang/Voconly/releases/latest) · [Upstream Voconly](https://github.com/xinkyle/Voconly)

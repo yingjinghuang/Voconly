@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import UpdateDialog from '../UpdateDialog';
 import { checkForUpdates, getCurrentVersion } from '../../services/updater';
+import { CODEX_RELEASES_URL } from '../../services/distribution';
 import type { RemoteVersionInfo } from '../../types/updater';
 
 const APP_NAME = 'Voconly';
@@ -44,6 +46,10 @@ export default function SettingsAbout({ onUpdateAvailable }: SettingsAboutProps)
     setUpdateStatus(null);
 
     try {
+      if (CODEX_RELEASES_URL) {
+        await openUrl(CODEX_RELEASES_URL);
+        return;
+      }
       const version = await getCurrentVersion();
       setCurrentVersion(version);
 
@@ -71,7 +77,7 @@ export default function SettingsAbout({ onUpdateAvailable }: SettingsAboutProps)
       <div className="flex items-center gap-4 mb-6">
         <LogoIcon className="w-12 h-12" />
         <div>
-          <h1 className="text-xl font-semibold text-gray-900">{APP_NAME}</h1>
+          <h1 className="text-xl font-semibold text-gray-900">{CODEX_RELEASES_URL ? `${APP_NAME} · Extended` : APP_NAME}</h1>
           <p className="text-sm text-gray-500 mt-1">{t('settings.about.subtitle')}</p>
         </div>
       </div>
@@ -79,7 +85,7 @@ export default function SettingsAbout({ onUpdateAvailable }: SettingsAboutProps)
       {/* Product description */}
       <div className="mb-8 p-4 rounded-xl bg-gradient-to-br from-gray-50 to-gray-100/50 border border-gray-100">
         <p className="text-sm text-gray-700 leading-relaxed">
-          <strong className="text-gray-900">Voconly</strong> 是一款免费、开源、本地优先的 AI 语音输入助手，完全运行在你的设备上。
+          <strong className="text-gray-900">Voconly</strong> 是一款免费、开源、本地优先的 AI 语音输入助手。
         </p>
         <p className="text-sm text-gray-600 leading-relaxed mt-3">
           它将语音在本地转换为文字，并通过 AI 进行润色、翻译、整理和结构化处理，让你在任何应用中用说话代替键盘输入。
@@ -88,7 +94,7 @@ export default function SettingsAbout({ onUpdateAvailable }: SettingsAboutProps)
           <svg className="w-3.5 h-3.5 text-green-500" fill="currentColor" viewBox="0 0 20 20">
             <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
           </svg>
-          无需上传音频，不依赖云端服务，保护你的隐私。
+          使用本地识别模型时音频留在设备上；启用 Codex 或其他云端润色服务时，识别出的文字会发送给对应服务。
         </p>
       </div>
 
@@ -104,6 +110,9 @@ export default function SettingsAbout({ onUpdateAvailable }: SettingsAboutProps)
             </div>
             <div>
               <p className="font-semibold text-sm text-gray-900">{t('settings.about.currentVersion', { version: currentVersion || '...' })}</p>
+              {CODEX_RELEASES_URL && (
+                <p className="text-xs text-gray-500 mt-0.5">{t('settings.about.codexReleaseHint')}</p>
+              )}
               {updateStatus && (
                 <p className="text-xs text-gray-500 mt-0.5">{updateStatus}</p>
               )}
@@ -124,7 +133,7 @@ export default function SettingsAbout({ onUpdateAvailable }: SettingsAboutProps)
                 {t('settings.about.checking')}
               </span>
             ) : (
-              t('settings.about.checkUpdate')
+              t(CODEX_RELEASES_URL ? 'settings.about.openReleases' : 'settings.about.checkUpdate')
             )}
           </button>
         </div>

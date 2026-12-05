@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from './utils/tauri';
-import type { AppConfig, Scene, FloatPanelState, HistoryRecord, Model, LlmErrorPayload } from './types';
+import type { AppConfig, Scene, FloatPanelState, HistoryRecord, Model, LlmErrorPayload, AsrApiIssue } from './types';
 import { getFullModelId } from './types';
 import ModelConfigPanel from './components/ModelConfigPanel';
 import MemoryPanel from './components/MemoryPanel';
@@ -138,12 +138,84 @@ const navItems: NavItem[] = [
 
 type SettingsTab = 'shortcut' | 'prompt' | 'system' | 'about';
 
+const ASR_API_ISSUE_STORAGE_KEY = 'voconly-asr-api-issue-v1';
+
+function classifyAsrApiIssue(error: string): AsrApiIssue['kind'] {
+  const lower = error.toLowerCase();
+  if (
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('unauthorized') ||
+    lower.includes('forbidden') ||
+    lower.includes('authentication') ||
+    lower.includes('invalid_api_key') ||
+    lower.includes('api key')
+  ) return 'auth';
+
+  if (
+    lower.includes('429') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota') ||
+    lower.includes('insufficient_quota') ||
+    lower.includes('billing')
+  ) return 'rate_limit';
+
+  if (
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('etimedout')
+  ) return 'timeout';
+
+  if (
+    lower.includes('404') ||
+    lower.includes('not found') ||
+    lower.includes('model_not_found')
+  ) return 'not_found';
+
+  if (
+    lower.includes('400') ||
+    lower.includes('bad request') ||
+    lower.includes('unsupported') ||
+    lower.includes('invalid request') ||
+    lower.includes('invalid asr api json') ||
+    lower.includes('did not contain text')
+  ) return 'bad_request';
+
+  if (
+    lower.includes('connect') ||
+    lower.includes('connection') ||
+    lower.includes('dns') ||
+    lower.includes('network') ||
+    lower.includes('request failed') ||
+    lower.includes('certificate') ||
+    lower.includes('tls')
+  ) return 'connection';
+
+  return 'unknown';
+}
+
+function sanitizeAsrApiError(error: string): string {
+  return error
+    .replace(/sk-[A-Za-z0-9_-]{8,}/g, 'sk-***')
+    .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer ***')
+    .slice(0, 1000);
+}
+
 function App() {
   const { t, i18n } = useTranslation();
   const { showToast } = useToast();
   const [activeNav, setActiveNav] = useState('home');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('shortcut');
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const configRef = useRef<AppConfig | null>(null);
+  const [asrApiIssue, setAsrApiIssue] = useState<AsrApiIssue | null>(() => {
+    try {
+      const raw = localStorage.getItem(ASR_API_ISSUE_STORAGE_KEY);
+      return raw ? JSON.parse(raw) as AsrApiIssue : null;
+    } catch {
+      return null;
+    }
+  });
   const [loading, setLoading] = useState(true);
   const [history, setHistory] = useState<HistoryRecord[]>([]);
 
@@ -196,6 +268,39 @@ function App() {
 
   // Permission restart dialog state
   const [showPermissionRestartDialog, setShowPermissionRestartDialog] = useState(false);
+
+  useEffect(() => {
+    configRef.current = config;
+  }, [config]);
+
+  const clearAsrApiIssue = useCallback(() => {
+    setAsrApiIssue(null);
+    try {
+      localStorage.removeItem(ASR_API_ISSUE_STORAGE_KEY);
+    } catch (error) {
+      log.warn(`Failed to clear persisted API ASR issue: ${error}`);
+    }
+  }, []);
+
+  const recordAsrApiIssue = useCallback((errorMessage: string) => {
+    const api = configRef.current?.asrApi;
+    if (!api?.enabled) return;
+
+    const issue: AsrApiIssue = {
+      kind: classifyAsrApiIssue(errorMessage),
+      message: sanitizeAsrApiError(errorMessage),
+      occurredAt: new Date().toISOString(),
+      model: api.model || 'gpt-transcribe',
+      baseUrl: api.baseUrl,
+    };
+
+    setAsrApiIssue(issue);
+    try {
+      localStorage.setItem(ASR_API_ISSUE_STORAGE_KEY, JSON.stringify(issue));
+    } catch (error) {
+      log.warn(`Failed to persist API ASR issue: ${error}`);
+    }
+  }, []);
 
   // Check microphone permission - called after tutorial is complete or if tutorial was already completed
   const checkMicPermission = useCallback(async () => {
@@ -333,6 +438,9 @@ function App() {
 
   // Keep a ref to the recorder for use in callbacks (avoids closure stale state)
   const recorderRef = useRef<ReturnType<typeof useRecorder> | null>(null);
+  // Avoid stacking duplicate toasts when a broken API config causes several
+  // segmented recognition requests to fail in the same recording.
+  const lastAsrErrorToastAtRef = useRef(0);
 
   // Keep currentScene in a ref for use in callbacks
   const currentSceneRef = useRef<Scene | null>(null);
@@ -582,6 +690,23 @@ function App() {
             requiredMemory,
             availableMemory,
           });
+        } else {
+          // Persist API ASR failures on the home page so diagnosis survives
+          // float-panel dismissal and keyboard activity.
+          recordAsrApiIssue(errorMsg);
+
+          // Generic ASR/API failures used to be logged only, which made a
+          // failed API request look like the recording simply disappeared.
+          const now = Date.now();
+          if (now - lastAsrErrorToastAtRef.current >= 3000) {
+            lastAsrErrorToastAtRef.current = now;
+            const detail = errorMsg.length > 260 ? `${errorMsg.slice(0, 260)}…` : errorMsg;
+            showToast({
+              type: 'error',
+              title: t('transcribe.status.asrErrorPrefix'),
+              description: detail,
+            });
+          }
         }
       }).then(fn => {
         if (mounted) {
@@ -596,7 +721,7 @@ function App() {
       mounted = false;
       unlistenRef.current?.();
     };
-  }, [config, hideFloatPanel]);
+  }, [config, hideFloatPanel, showToast, t, recordAsrApiIssue]);
 
   // Listen for ASR model load failed event (memory insufficient during startup or model switch)
   useEffect(() => {
@@ -894,6 +1019,10 @@ function App() {
           const { text } = event.payload;
           if (text && text.trim()) {
             log.info(`[Streaming] Received transcription: ${text.length} chars`);
+            // A successful API transcription is the health recovery signal.
+            if (configRef.current?.asrApi?.enabled) {
+              clearAsrApiIssue();
+            }
             // 文本已在后端追加到 preview_text，前端无需再调用 append_preview_text
           }
         }
@@ -904,7 +1033,7 @@ function App() {
         'transcription-error',
         async (event) => {
           log.error(`[Streaming] Transcription error: ${event.payload.error}`);
-          // 可选：显示错误提示
+          recordAsrApiIssue(event.payload.error);
         }
       );
 
@@ -926,7 +1055,7 @@ function App() {
       if (unlistenError) unlistenError();
       eventManager.off('streaming-recording-stopped');
     };
-  }, []);
+  }, [clearAsrApiIssue, recordAsrApiIssue]);
 
   // Show/hide float panel (using global float window)
   const showFloatPanelStatus = useCallback(async (
@@ -938,6 +1067,7 @@ function App() {
       device: 'CPU' | 'GPU';
       audioDuration: number;
       isTranscribing: boolean;
+      processingPhase?: 'asr' | 'polishing';
       // LLM 进度相关
       llmModelId?: string;
       hasLlmProfile?: boolean;
@@ -957,6 +1087,7 @@ function App() {
         status,
         sceneName: sceneName,
         text,
+        processingPhase: status === 'transcribing' ? 'asr' : undefined,
         ...progressInfo,
       });
     } catch (err) {
@@ -1048,9 +1179,11 @@ function App() {
 
       // Step 1: Show "识别中" with spinner and progress info
       // 使用全局 ASR 模型配置
-      const fullModelId = config?.globalModelConfig?.asrModel
-        ? getFullModelId(config.globalModelConfig.asrModel)
-        : '';
+      const fullModelId = config?.asrApi?.enabled
+        ? `api:${config.asrApi.model || 'gpt-transcribe'}`
+        : (config?.globalModelConfig?.asrModel
+          ? getFullModelId(config.globalModelConfig.asrModel)
+          : '');
       await showFloatPanelStatus('transcribing', sceneName, undefined, {
         modelId: fullModelId,
         device,
@@ -1120,6 +1253,7 @@ function App() {
           llmModelId: llmModelId,
           textLen: actualTextLen,
           skipLlm: skipLlm,
+          processingPhase: 'polishing',
         });
       }
 
@@ -1438,13 +1572,16 @@ function App() {
     }
 
     // 使用全局 ASR 模型配置
-    const fullModelId = config?.globalModelConfig?.asrModel
-      ? getFullModelId(config.globalModelConfig.asrModel)
-      : '';
+    const usingApiAsr = config?.asrApi?.enabled === true;
+    const fullModelId = usingApiAsr
+      ? `api:${config?.asrApi?.model || 'gpt-transcribe'}`
+      : (config?.globalModelConfig?.asrModel
+        ? getFullModelId(config.globalModelConfig.asrModel)
+        : '');
     const model = config?.models?.find(m => m.id === config?.globalModelConfig?.asrModel?.modelId);
 
     // Check if model is currently downloading
-    if (downloadStates[fullModelId]?.downloading) {
+    if (!usingApiAsr && downloadStates[fullModelId]?.downloading) {
       showToast({
         type: 'info',
         title: t('toast.modelDownloading', { name: model?.name || config?.globalModelConfig?.asrModel?.modelId }),
@@ -1508,15 +1645,17 @@ function App() {
       log.info('[Streaming] Segment transcription ENABLED for this session (always active)');
 
       // 2. Check if model exists (async, after showing panel for instant feedback)
-      const modelDownloaded = await checkModelExists(fullModelId);
-      if (!modelDownloaded) {
-        // Model not found, hide panel and show download dialog
-        hideFloatPanelStatus('model-not-found');
-        setPendingModelId(config?.globalModelConfig?.asrModel?.modelId ?? '');
-        setPendingModelName(model?.name || config?.globalModelConfig?.asrModel?.modelId || '');
-        setShowModelDialog(true);
-        isProcessingShortcutRef.current = false;
-        return;
+      if (!usingApiAsr) {
+        const modelDownloaded = await checkModelExists(fullModelId);
+        if (!modelDownloaded) {
+          // Model not found, hide panel and show download dialog
+          hideFloatPanelStatus('model-not-found');
+          setPendingModelId(config?.globalModelConfig?.asrModel?.modelId ?? '');
+          setPendingModelName(model?.name || config?.globalModelConfig?.asrModel?.modelId || '');
+          setShowModelDialog(true);
+          isProcessingShortcutRef.current = false;
+          return;
+        }
       }
 
             const success = await currentRecorder.start(scene.id);
@@ -1534,7 +1673,7 @@ function App() {
 
     log.debug('Resetting isProcessingShortcutRef to false');
     isProcessingShortcutRef.current = false;
-  }, [config?.scenes, config?.models, config?.globalModelConfig, downloadStates, showToast, t, showFloatPanelStatus, hideFloatPanelStatus]); // 分段转录始终开启，不依赖配置
+  }, [config?.scenes, config?.models, config?.globalModelConfig, config?.asrApi, downloadStates, showToast, t, showFloatPanelStatus, hideFloatPanelStatus]); // 分段转录始终开启，不依赖配置
 
   // Register shortcuts for all scenes
   const { registerShortcutWithResult, setPaused } = useSceneShortcuts(config?.scenes || [], handleShortcutTriggered, recorder.isRecording);
@@ -1895,6 +2034,9 @@ function App() {
               <HomePanelV2
                 scenes={config?.scenes || []}
                 globalModelConfig={config?.globalModelConfig}
+                asrApi={config?.asrApi}
+                asrApiIssue={config?.asrApi?.enabled ? asrApiIssue : null}
+                onClearAsrApiIssue={clearAsrApiIssue}
                 modelQuantPrefs={config?.modelQuantPrefs || {}}
                 downloadStates={downloadStates}
                 onDownload={handleDownload}
@@ -1910,6 +2052,9 @@ function App() {
                 onNavigateToSettings={() => {
                   setActiveNav('settings');
                   setSettingsTab('shortcut');
+                }}
+                onNavigateToAsrSettings={() => {
+                  setActiveNav('models');
                 }}
                 onNavigateToLlmSettings={() => {
                   setActiveNav('provider');

@@ -757,6 +757,7 @@ pub struct FloatPanelState {
     pub device: Option<String>,
     pub audio_duration: Option<f64>,
     pub is_transcribing: Option<bool>,
+    pub processing_phase: Option<String>,
     // LLM 进度相关字段
     pub llm_model_id: Option<String>,
     pub has_llm_profile: Option<bool>,
@@ -2317,6 +2318,7 @@ fn main() {
             commands::llm::delete_provider_config,
             commands::llm::fetch_provider_models,
             commands::llm::check_provider_connection,
+            commands::llm::codex_start_chatgpt_login,
             // Provider model cache commands
             commands::llm::get_cached_provider_models,
             commands::llm::refresh_provider_models,
