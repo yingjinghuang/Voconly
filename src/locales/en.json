@@ -164,7 +164,6 @@
       "parakeet-unified-en-0.6b-Q5_K_M": "English specialized optimization, supports streaming inference, 160ms minimum latency",
       "whisper-large-v3-turbo-Q5_K_M": "99 languages coverage, built-in translation"
     },
-    "recommended": "Recommended",
     "configured": "Configured",
     "setup": "Setup",
     "downloadModel": "Download Model",
@@ -761,7 +760,17 @@
       "llmErrorTimeout": "Request timeout",
       "llmErrorAuth": "Auth failed",
       "llmSkippedTooLong": "Text too long",
-      "initializing": "Initializing..."
+      "initializing": "Initializing...",
+      "asrErrorPrefix": "Speech recognition failed",
+      "asrError": "Check API settings",
+      "asrErrorAuth": "Invalid API key or unauthorized",
+      "asrErrorRateLimit": "Quota exceeded or rate limited",
+      "asrErrorTimeout": "API request timed out",
+      "asrErrorNotFound": "Endpoint or model not found",
+      "asrErrorBadRequest": "API request is incompatible",
+      "asrErrorConnection": "Cannot connect to speech API",
+      "asrErrorSavedText": "Recognized text was preserved",
+      "asrErrorCheckSettings": "Check API URL, model, and key"
     },
     "confirmError": "Confirm",
     "collapsePreview": "Collapse preview",
