@@ -1644,15 +1644,12 @@ export default function FloatPanelApp() {
     };
   }, [llmError.visible, handleConfirmLlmError]);
 
-  // ASR 错误自动消失定时器
-  const asrErrorAutoHideRef = useRef<number | null>(null);
-
+  // ASR/API errors are intentionally persistent.
+  // They disappear only when the user confirms them or starts a new recording.
+  // A timed auto-hide made authentication/quota/network failures impossible to
+  // diagnose because the panel vanished before the message could be read.
   const handleConfirmAsrError = useCallback(() => {
     log.debug('User confirmed ASR error, hiding panel');
-    if (asrErrorAutoHideRef.current) {
-      clearTimeout(asrErrorAutoHideRef.current);
-      asrErrorAutoHideRef.current = null;
-    }
     setIsHiding(true);
     setTimeout(() => {
       asrErrorVisibleRef.current = false;
@@ -1663,22 +1660,6 @@ export default function FloatPanelApp() {
       setPreviewText('');
     }, 100);
   }, []);
-
-  useEffect(() => {
-    if (asrError.visible) {
-      // API errors often contain a useful reason; keep them on screen longer
-      // than the 2s LLM fallback so users can actually read the message.
-      asrErrorAutoHideRef.current = window.setTimeout(() => {
-        handleConfirmAsrError();
-      }, 5000);
-    }
-    return () => {
-      if (asrErrorAutoHideRef.current) {
-        clearTimeout(asrErrorAutoHideRef.current);
-        asrErrorAutoHideRef.current = null;
-      }
-    };
-  }, [asrError.visible, handleConfirmAsrError]);
 
   if (!state.visible && !llmError.visible && !asrError.visible) {
     return null;
@@ -1733,10 +1714,10 @@ export default function FloatPanelApp() {
                   <span className="error-text-main" title={asrError.error}>
                     {t('transcribe.status.asrErrorPrefix')}（{errorText}）
                   </span>
-                  <span className="error-text-sub">
+                  <span className="error-text-sub" title={asrError.error}>
                     {asrError.savedText
                       ? t('transcribe.status.asrErrorSavedText')
-                      : t('transcribe.status.asrErrorCheckSettings')}
+                      : t('transcribe.status.asrErrorPersistentHint')}
                   </span>
                 </div>
                 <button
