@@ -1,9 +1,9 @@
-name: Build Codex Windows App
+name: Build Voconly Windows App
 
 on:
   push:
     branches:
-      - feature/codex-provider-mvp
+      - main
     tags:
       - codex-v*
   workflow_dispatch:
@@ -149,7 +149,7 @@ jobs:
       (
         startsWith(github.ref, 'refs/tags/codex-v') ||
         (
-          github.ref == 'refs/heads/feature/codex-provider-mvp' &&
+          github.ref == 'refs/heads/main' &&
           contains(github.event.head_commit.message, '[codex-release]')
         )
       )
@@ -162,7 +162,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.build-windows.outputs.version }}
       RELEASE_INSTALLER: ${{ needs.build-windows.outputs.installer }}
       RELEASE_TAG: codex-v${{ needs.build-windows.outputs.version }}
-      RELEASE_FROM_BRANCH: ${{ github.ref == 'refs/heads/feature/codex-provider-mvp' && contains(github.event.head_commit.message, '[codex-release]') }}
+      RELEASE_FROM_BRANCH: ${{ github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[codex-release]') }}
     steps:
       - name: Checkout the built source commit
         uses: actions/checkout@v4
