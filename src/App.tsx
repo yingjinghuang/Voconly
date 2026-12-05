@@ -333,6 +333,9 @@ function App() {
 
   // Keep a ref to the recorder for use in callbacks (avoids closure stale state)
   const recorderRef = useRef<ReturnType<typeof useRecorder> | null>(null);
+  // Avoid stacking duplicate toasts when a broken API config causes several
+  // segmented recognition requests to fail in the same recording.
+  const lastAsrErrorToastAtRef = useRef(0);
 
   // Keep currentScene in a ref for use in callbacks
   const currentSceneRef = useRef<Scene | null>(null);
@@ -585,12 +588,16 @@ function App() {
         } else {
           // Generic ASR/API failures used to be logged only, which made a
           // failed API request look like the recording simply disappeared.
-          const detail = errorMsg.length > 260 ? `${errorMsg.slice(0, 260)}…` : errorMsg;
-          showToast({
-            type: 'error',
-            title: t('transcribe.status.asrErrorPrefix'),
-            description: detail,
-          });
+          const now = Date.now();
+          if (now - lastAsrErrorToastAtRef.current >= 3000) {
+            lastAsrErrorToastAtRef.current = now;
+            const detail = errorMsg.length > 260 ? `${errorMsg.slice(0, 260)}…` : errorMsg;
+            showToast({
+              type: 'error',
+              title: t('transcribe.status.asrErrorPrefix'),
+              description: detail,
+            });
+          }
         }
       }).then(fn => {
         if (mounted) {
