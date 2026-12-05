@@ -422,7 +422,17 @@
     "asrQuantizationPriority": "当模型提供多个量化版本时，系统将自动使用最高精度版本（F16 > Q8 > Q6 > Q5 > Q4），暂不支持手动选择量化版本。",
     "asrDownloadHint": "下载后将模型文件放入默认 models 目录，或通过「导入外部模型」按钮添加模型文件夹即可使用。",
     "modelFileNotFound": "模型文件不存在",
-    "modelFileNotFoundDesc": "该模型文件已被移除，请重新下载"
+    "modelFileNotFoundDesc": "该模型文件已被移除，请重新下载",
+    "apiAsrTitle": "API 语音识别",
+    "apiAsrSubtitle": "可选：通过远程 API 进行语音转文字。开启后无需下载本地 ASR 模型。",
+    "apiAsrEnable": "启用 API 语音识别",
+    "apiAsrDisable": "关闭 API 语音识别",
+    "apiAsrEnabled": "已启用 API 语音识别",
+    "apiAsrDisabled": "已切换回本地语音识别",
+    "apiAsrBaseUrl": "API 地址",
+    "apiAsrModel": "转写模型",
+    "apiAsrKey": "API Key",
+    "apiAsrHint": "推荐 gpt-transcribe；也支持兼容 /audio/transcriptions 的自定义接口。"
   },
   "dialog": {
     "modelNotDownloaded": "模型未下载",
