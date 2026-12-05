@@ -687,6 +687,16 @@ export default function FloatPanelApp() {
 
         setState(prev => {
           log.debug(`[STATE] prev.status="${prev.status}", prev.isTranscribing=${prev.isTranscribing} → new.status="${newState.status}", new.isTranscribing=${newState.isTranscribing}`);
+
+          // Allow an immediate retry while an ASR error pill is still visible.
+          // The error UI intentionally stays up for 5s, so visibility alone is
+          // not a reliable signal that a new recording session has started.
+          if (newState.status === 'recording' && prev.status !== 'recording') {
+            asrErrorVisibleRef.current = false;
+            setAsrError({ visible: false, error: '', savedText: '' });
+            setIsHiding(false);
+          }
+
           if (newState.visible && !prev.visible) {
             setIsHiding(false);
             // 新录音开始时，清除所有旧状态，确保干净的初始状态
