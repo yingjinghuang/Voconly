@@ -130,6 +130,46 @@ impl Default for GlobalLlmConfig {
     }
 }
 
+/// Remote speech-to-text API configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsrApiConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_asr_api_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_asr_api_model")]
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default = "default_asr_api_timeout")]
+    pub timeout_secs: u64,
+}
+
+fn default_asr_api_base_url() -> String {
+    "https://api.openai.com/v1".to_string()
+}
+
+fn default_asr_api_model() -> String {
+    "gpt-transcribe".to_string()
+}
+
+fn default_asr_api_timeout() -> u64 {
+    120
+}
+
+impl Default for AsrApiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: default_asr_api_base_url(),
+            model: default_asr_api_model(),
+            api_key: None,
+            timeout_secs: default_asr_api_timeout(),
+        }
+    }
+}
+
 impl Default for GlobalModelConfig {
     fn default() -> Self {
         Self {
@@ -428,6 +468,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub global_model_config: GlobalModelConfig,
 
+    /// 可选远程 ASR API；启用时绕过本地 ASR 模型。
+    #[serde(default)]
+    pub asr_api: AsrApiConfig,
+
     /// DEPRECATED: 模型列表已迁移到预设系统
     /// 此字段仅保留用于向后兼容旧配置文件，新配置文件不会包含此字段
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -552,6 +596,8 @@ impl Default for AppConfig {
 
             // 新增：全局模型配置
             global_model_config: GlobalModelConfig::default(),
+
+            asr_api: AsrApiConfig::default(),
 
             // DEPRECATED: models 字段不再初始化，由预设系统管理
             // 保留空列表以便 serde 反序列化兼容
