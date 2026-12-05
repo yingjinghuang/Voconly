@@ -770,7 +770,8 @@
       "asrErrorBadRequest": "API request is incompatible",
       "asrErrorConnection": "Cannot connect to speech API",
       "asrErrorSavedText": "Recognized text was preserved",
-      "asrErrorCheckSettings": "Check API URL, model, and key"
+      "asrErrorCheckSettings": "Check API URL, model, and key",
+      "asrErrorPersistentHint": "Stays visible; click ✓ to close, hover for raw error"
     },
     "confirmError": "Confirm",
     "collapsePreview": "Collapse preview",
