@@ -4,6 +4,9 @@ name: Build and Release
 # 1. 手动触发（推荐）- 在 GitHub Actions 页面点击 "Run workflow"
 # 2. 推送 tag（可选）- 推送 v* 开头的 tag 时自动触发
 on:
+  push:
+    branches:
+      - feat/api-asr-long-recordings
   workflow_dispatch:
     inputs:
       version:
