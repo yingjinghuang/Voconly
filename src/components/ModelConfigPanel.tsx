@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type { AsrModelWithStatus } from '../services/config';
-import type { Model, GlobalModelConfig } from '../types';
+import type { Model, GlobalModelConfig, AsrApiConfig } from '../types';
 import {
   getAsrModelList,
   getCustomAsrModelDirs,
@@ -62,6 +62,14 @@ export default function ModelConfigPanel({
   const [asrModels, setAsrModels] = useState<AsrModelWithStatus[]>([]);
   const [customDirs, setCustomDirs] = useState<string[]>([]);
   const [globalModelConfig, setGlobalModelConfig] = useState<GlobalModelConfig | null>(null);
+  const [asrApi, setAsrApi] = useState<AsrApiConfig>({
+    enabled: false,
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-transcribe',
+    apiKey: '',
+    timeoutSecs: 120,
+  });
+  const [savingAsrApi, setSavingAsrApi] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showCustomDirModal, setShowCustomDirModal] = useState(false);
 
@@ -78,6 +86,13 @@ export default function ModelConfigPanel({
         setAsrModels(asrResult);
         setCustomDirs(customDirsResult);
         setGlobalModelConfig(configResult.globalModelConfig || null);
+        setAsrApi(configResult.asrApi || {
+          enabled: false,
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-transcribe',
+          apiKey: '',
+          timeoutSecs: 120,
+        });
         log.info(
           `Loaded ${asrResult.length} ASR models, ${customDirsResult.length} custom dirs`
         );
@@ -185,6 +200,34 @@ export default function ModelConfigPanel({
   }, [pendingDownloadModelId, loading, asrModels, onDownload, onPendingDownloadHandled, modelQuantPrefs, showToast]);
 
   // Handlers
+  const saveAsrApi = useCallback(async (next: AsrApiConfig) => {
+    setSavingAsrApi(true);
+    try {
+      const config = await loadConfig();
+      await saveConfig({ ...config, asrApi: next });
+      setAsrApi(next);
+      onConfigUpdate?.();
+      showToast({
+        type: 'success',
+        title: t('common.saved'),
+        description: next.enabled ? t('modelConfig.apiAsrEnabled') : t('modelConfig.apiAsrDisabled'),
+      });
+    } catch (err) {
+      log.error(`Failed to save ASR API config: ${err}`);
+      showToast({
+        type: 'error',
+        title: t('common.error'),
+        description: String(err),
+      });
+    } finally {
+      setSavingAsrApi(false);
+    }
+  }, [onConfigUpdate, showToast, t]);
+
+  const handleAsrApiToggle = useCallback(async () => {
+    await saveAsrApi({ ...asrApi, enabled: !asrApi.enabled });
+  }, [asrApi, saveAsrApi]);
+
   // Handle ASR model selection
   const handleAsrModelSelect = useCallback(async (modelId: string) => {
     if (!modelId) {
@@ -322,6 +365,7 @@ export default function ModelConfigPanel({
 
   // Check if any ASR model is downloaded
   const hasDownloadedAsr = asrModels.some((m) => m.downloaded);
+  const hasUsableAsr = asrApi.enabled || hasDownloadedAsr;
 
   if (loading) {
     return (
@@ -339,6 +383,67 @@ export default function ModelConfigPanel({
         <p className="text-sm text-gray-600">{t('modelConfig.subtitle')}</p>
       </div>
 
+      {/* Remote ASR API */}
+      <section className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="px-5 py-4 bg-gray-50/50 border-b border-gray-100 flex items-center justify-between gap-4">
+          <div>
+            <h2 className="text-sm font-semibold text-gray-900">{t('modelConfig.apiAsrTitle')}</h2>
+            <p className="text-sm text-gray-500 mt-0.5">{t('modelConfig.apiAsrSubtitle')}</p>
+          </div>
+          <button
+            onClick={handleAsrApiToggle}
+            disabled={savingAsrApi}
+            className={`relative inline-flex h-6 w-11 flex-shrink-0 rounded-full transition-colors ${asrApi.enabled ? 'bg-gray-900' : 'bg-gray-300'}`}
+            aria-pressed={asrApi.enabled}
+            title={asrApi.enabled ? t('modelConfig.apiAsrDisable') : t('modelConfig.apiAsrEnable')}
+          >
+            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform mt-0.5 ${asrApi.enabled ? 'translate-x-5' : 'translate-x-0.5'}`} />
+          </button>
+        </div>
+        <div className="p-5 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label className="text-xs font-medium text-gray-600">
+              {t('modelConfig.apiAsrBaseUrl')}
+              <input
+                value={asrApi.baseUrl}
+                onChange={(e) => setAsrApi({ ...asrApi, baseUrl: e.target.value })}
+                className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900"
+                placeholder="https://api.openai.com/v1"
+              />
+            </label>
+            <label className="text-xs font-medium text-gray-600">
+              {t('modelConfig.apiAsrModel')}
+              <input
+                value={asrApi.model}
+                onChange={(e) => setAsrApi({ ...asrApi, model: e.target.value })}
+                className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900"
+                placeholder="gpt-transcribe"
+              />
+            </label>
+          </div>
+          <label className="block text-xs font-medium text-gray-600">
+            {t('modelConfig.apiAsrKey')}
+            <input
+              type="password"
+              value={asrApi.apiKey || ''}
+              onChange={(e) => setAsrApi({ ...asrApi, apiKey: e.target.value })}
+              className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900"
+              placeholder="sk-..."
+            />
+          </label>
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-xs text-gray-500">{t('modelConfig.apiAsrHint')}</p>
+            <button
+              onClick={() => saveAsrApi(asrApi)}
+              disabled={savingAsrApi}
+              className="px-3 py-2 bg-gray-900 text-white text-xs font-medium rounded-lg hover:bg-gray-800 disabled:opacity-50"
+            >
+              {savingAsrApi ? t('common.saving') : t('common.save')}
+            </button>
+          </div>
+        </div>
+      </section>
+
       {/* Section 1: ASR Models - Voice to Text */}
       <section className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-visible">
         <div className="px-5 py-4 bg-gray-50/50 border-b border-gray-100">
@@ -352,7 +457,7 @@ export default function ModelConfigPanel({
               <div>
                 <div className="flex items-center gap-2">
                   <h2 className="text-sm font-semibold text-gray-900">{t('modelConfig.asrTitle')}</h2>
-                  {hasDownloadedAsr ? (
+                  {hasUsableAsr ? (
                     <>
                       <span className="flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-gray-700 text-white rounded-full">
                         <CheckIcon className="w-3 h-3" />
@@ -410,7 +515,7 @@ export default function ModelConfigPanel({
 
         <div className="p-5">
           {/* Warning for no ASR */}
-          {!hasDownloadedAsr && (
+          {!hasUsableAsr && (
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg mb-4">
               <p className="text-sm text-amber-800">{t('modelConfig.asrRequired')}</p>
             </div>
