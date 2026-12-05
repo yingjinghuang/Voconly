@@ -222,7 +222,24 @@
     "shortcutHint": "按下快捷键开始语音输入，再次按下结束识别",
     "noEnabledScenes": "暂无启用的场景",
     "addSceneHint": "请前往设置添加场景",
-    "localLlm": "本地大模型"
+    "localLlm": "本地大模型",
+    "asrApiIssueTitle": "API 语音识别异常",
+    "asrApiIssueDetected": "最近一次 API 语音识别失败",
+    "asrApiHealthy": "API 语音识别正常",
+    "asrApiIssueDescription": "最近一次 API 语音识别失败。这个提示会保留在首页，直到下一次 API 转写成功或你手动清除。",
+    "asrApiIssueModel": "模型",
+    "asrApiIssueEndpoint": "接口",
+    "asrApiIssueOpenSettings": "打开 API 设置",
+    "asrApiIssueClear": "清除提示",
+    "asrApiIssueKind": {
+      "auth": "认证失败 / API Key",
+      "rate_limit": "额度不足 / 限流",
+      "timeout": "请求超时",
+      "not_found": "模型或接口不存在",
+      "bad_request": "请求不兼容",
+      "connection": "连接失败",
+      "unknown": "未知错误"
+    }
   },
   "scene": {
     "quickDesc": "适合快速输入，响应速度快",
