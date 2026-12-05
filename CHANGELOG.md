@@ -1,4 +1,67 @@
 # Changelog
+
+## [0.5.38] - 2026-12-05
+
+### Fork release highlights / 本 fork 更新
+
+- Added a persistent home-page API ASR health card. API authentication, quota/rate-limit, timeout, endpoint/model, compatibility, and network failures remain visible until a later successful API transcription or manual clearing.
+- API diagnostics record a sanitized backend error summary, time, model, and endpoint.
+- API speech recognition + Codex polishing was validated as the primary cloud-assisted workflow.
+
+- 新增首页持久化 **API 语音识别异常** 状态卡；认证失败、额度/限流、超时、模型/接口错误、接口不兼容、网络错误都会保留，直到下一次 API 转写成功或手动清除。
+- 状态卡记录经过基础脱敏的后端错误摘要、发生时间、模型和 endpoint。
+- API ASR → Codex 润色链路已经作为当前主要云端辅助工作流验证。
+
+===
+
+## [0.5.37] - 2026-12-05
+
+- ASR/API errors no longer auto-dismiss from the floating panel; they remain until dismissed or a new recording starts.
+- ASR/API 错误不再自动消失，避免错误信息来不及读取。
+
+===
+
+## [0.5.36] - 2026-12-05
+
+- Surfaced previously silent API ASR failures in the floating panel and main window.
+- Added error classification for authentication, quota/rate limiting, timeout, not-found, bad request/incompatible API, and connectivity failures.
+- 修复 API 失败后“什么都没有”的静默错误链路，并增加错误分类与可见反馈。
+
+===
+
+## [0.5.35] - 2026-12-05
+
+- API ASR now deterministically overrides local native-streaming ASR when enabled.
+- API 模式启用后明确优先于本地 streaming ASR，避免本地模型悄悄接管。
+
+===
+
+## [0.5.34] - 2026-12-05
+
+- Added configurable OpenAI-compatible API speech recognition with `gpt-transcribe` as the default model.
+- Local ASR remains available as an independent path.
+- Final segments in long recordings are lossless and prioritized over partial preview work.
+- 新增可配置的 OpenAI-compatible API 语音识别；保留本地 ASR；长语音 Final segment 改为不丢失并优先处理。
+
+===
+
+## [0.5.33] - 2026-12-04
+
+- Reduced redundant partial inference for non-streaming batch ASR models to shorten end-of-recording latency.
+- 减少非流式 batch ASR 的重复 Partial 推理，降低停止录音后的等待。
+
+===
+
+## [0.5.32] - 2026-12-04
+
+- Added the persistent Codex app-server provider for text polishing.
+- Reuses ChatGPT/Codex authentication, uses ephemeral threads per dictation, and falls back to raw transcription on polishing failure.
+- Added the fork-specific Windows release path with build provenance and checksums.
+- 新增常驻 Codex app-server 润色 Provider，复用 ChatGPT/Codex 登录态；每次口述使用独立 thread；失败时回退原始转写。
+- 建立本 fork 独立 Windows Release、来源 commit 与 SHA-256 校验流程。
+
+===
+
 ## [0.5.31] - 2026-11-26
 
 ### 问题修复
