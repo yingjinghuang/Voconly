@@ -582,6 +582,15 @@ function App() {
             requiredMemory,
             availableMemory,
           });
+        } else {
+          // Generic ASR/API failures used to be logged only, which made a
+          // failed API request look like the recording simply disappeared.
+          const detail = errorMsg.length > 260 ? `${errorMsg.slice(0, 260)}…` : errorMsg;
+          showToast({
+            type: 'error',
+            title: t('transcribe.status.asrErrorPrefix'),
+            description: detail,
+          });
         }
       }).then(fn => {
         if (mounted) {
@@ -596,7 +605,7 @@ function App() {
       mounted = false;
       unlistenRef.current?.();
     };
-  }, [config, hideFloatPanel]);
+  }, [config, hideFloatPanel, showToast, t]);
 
   // Listen for ASR model load failed event (memory insufficient during startup or model switch)
   useEffect(() => {
