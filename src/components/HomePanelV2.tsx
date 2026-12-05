@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Scene, GlobalModelConfig, ProviderWithConfig } from '../types';
+import type { Scene, GlobalModelConfig, ProviderWithConfig, AsrApiConfig } from '../types';
 import { getFullModelId } from '../types';
 import type { DownloadProgress } from '../services/downloader';
 import { extractShortcutFromEvent, parseShortcutForDisplay, formatShortcut } from '../utils/keyboard';
@@ -94,12 +94,14 @@ function formatDuration(seconds: number): string {
 interface HomePanelV2Props {
   scenes?: Scene[];
   globalModelConfig?: GlobalModelConfig;
+  asrApi?: AsrApiConfig;
   modelQuantPrefs?: Record<string, string>;
   downloadStates?: Record<string, { downloading: boolean; progress?: DownloadProgress }>;
   onDownload?: (model: any) => void;
   onDownloadCancel?: (modelId: string) => void;
   onGlobalModelConfigChange?: (config: GlobalModelConfig) => void;
   onNavigateToSettings?: () => void;
+  onNavigateToAsrSettings?: () => void;
   onNavigateToLlmSettings?: () => void;
   tryRegisterShortcut?: (shortcut: string, sceneId: string) => Promise<{ success: boolean; errorType?: string; error?: string }>;
   checkConflict?: (shortcut: string, excludeSceneId?: string) => string | null;
@@ -115,12 +117,14 @@ interface HomePanelV2Props {
 export default function HomePanelV2({
   scenes = [],
   globalModelConfig,
+  asrApi,
   modelQuantPrefs = {},
   downloadStates = {},
   onDownload,
   onDownloadCancel,
   onGlobalModelConfigChange,
   onNavigateToSettings: _onNavigateToSettings,
+  onNavigateToAsrSettings,
   onNavigateToLlmSettings,
   tryRegisterShortcut,
   checkConflict,
@@ -315,6 +319,13 @@ export default function HomePanelV2({
     let mounted = true;
 
     const checkModelLoadStatus = async () => {
+      if (asrApi?.enabled) {
+        setAsrLoading(false);
+        setAsrModelLoaded(true);
+        setAsrLoadError(null);
+        return;
+      }
+
       const modelId = globalModelConfig?.asrModel
         ? getFullModelId(globalModelConfig.asrModel)
         : '';
@@ -357,7 +368,7 @@ export default function HomePanelV2({
     return () => {
       mounted = false;
     };
-  }, [globalModelConfig?.asrModel]);
+  }, [globalModelConfig?.asrModel, asrApi?.enabled]);
 
   // 监听模型卸载事件（闲置自动卸载）
   useEffect(() => {
@@ -808,10 +819,12 @@ export default function HomePanelV2({
   }, []);
 
   // 获取全局 ASR 模型信息
+  const usingApiAsr = asrApi?.enabled === true;
   const asrModelId = globalModelConfig?.asrModel ? getFullModelId(globalModelConfig.asrModel) : '';
   const asrModelBaseName = asrModelId ? getModelName(asrModelId, asrModels) : t('home.noAsrModelSelected');
   const asrModelQuant = asrModelId ? getModelQuant(asrModelId, asrModels, t) : null;
-  const asrModelName = asrModelQuant ? `${asrModelBaseName} (${asrModelQuant})` : asrModelBaseName;
+  const localAsrModelName = asrModelQuant ? `${asrModelBaseName} (${asrModelQuant})` : asrModelBaseName;
+  const asrModelName = usingApiAsr ? `API · ${asrApi?.model || 'gpt-transcribe'}` : localAsrModelName;
 
   // 获取全局 LLM 配置信息
   const llmConfig = globalModelConfig?.llm;
@@ -896,14 +909,16 @@ export default function HomePanelV2({
         <div className="flex items-center gap-2 mt-4">
           <button
             id="asr-model-button"
-            onClick={() => setSelectingSceneId('global')}
+            onClick={() => usingApiAsr ? onNavigateToAsrSettings?.() : setSelectingSceneId('global')}
             className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-gray-100 border border-gray-200 text-gray-600 text-xs rounded-lg"
           >
             <AsrIcon className="w-3 h-3 text-gray-800" />
             <span className="font-medium text-gray-500">{t('home.asrBadgeLabel')}</span>
             <span className="text-gray-300">·</span>
             <span>{asrModelName}</span>
-            {asrLoading ? (
+            {usingApiAsr ? (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+            ) : asrLoading ? (
               // 加载中：三个点依次闪烁的动画
               <span className="inline-flex items-center gap-0.5">
                 <span className="w-1 h-1 rounded-full bg-gray-500 animate-loading-dot" style={{ animationDelay: '0ms' }} />
