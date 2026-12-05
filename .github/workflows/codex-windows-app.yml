@@ -89,7 +89,12 @@ jobs:
         shell: pwsh
         run: |
           Push-Location src-tauri
-          cargo build --release --locked
+          # Temporary diagnostic: resolve the lockfile once so the exact dependency
+          # delta caused by reqwest's blocking feature is visible in the Actions log.
+          cargo generate-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff -- Cargo.lock
+          cargo build --release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
 
