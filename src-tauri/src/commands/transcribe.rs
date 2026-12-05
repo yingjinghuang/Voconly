@@ -348,6 +348,110 @@ fn decode_wav(data: &[u8]) -> Result<Vec<f32>, String> {
     Err("Could not find audio data in WAV file".to_string())
 }
 
+fn encode_wav_mono_16k(samples: &[f32]) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36u32 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&16000u32.to_le_bytes());
+    wav.extend_from_slice(&(16000u32 * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for sample in samples {
+        let clamped = sample.clamp(-1.0, 1.0);
+        let pcm = (clamped * i16::MAX as f32) as i16;
+        wav.extend_from_slice(&pcm.to_le_bytes());
+    }
+    wav
+}
+
+fn remote_asr_endpoint(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.ends_with("/audio/transcriptions") {
+        trimmed.to_string()
+    } else {
+        format!("{}/audio/transcriptions", trimmed)
+    }
+}
+
+fn transcribe_samples_via_api(
+    samples: &[f32],
+    api: &crate::config::AsrApiConfig,
+) -> Result<String, String> {
+    if samples.is_empty() {
+        return Ok(String::new());
+    }
+    if api.base_url.trim().is_empty() {
+        return Err("ASR API URL is empty".to_string());
+    }
+    if api.model.trim().is_empty() {
+        return Err("ASR API model is empty".to_string());
+    }
+
+    let wav = encode_wav_mono_16k(samples);
+    let part = reqwest::blocking::multipart::Part::bytes(wav)
+        .file_name("recording.wav")
+        .mime_str("audio/wav")
+        .map_err(|e| format!("Failed to build ASR upload: {}", e))?;
+    let form = reqwest::blocking::multipart::Form::new()
+        .text("model", api.model.clone())
+        .part("file", part);
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(api.timeout_secs.max(10)))
+        .build()
+        .map_err(|e| format!("Failed to create ASR HTTP client: {}", e))?;
+
+    let mut req = client.post(remote_asr_endpoint(&api.base_url)).multipart(form);
+    if let Some(key) = api.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+        req = req.bearer_auth(key.trim());
+    }
+
+    let response = req
+        .send()
+        .map_err(|e| format!("ASR API request failed: {}", e))?;
+    let status = response.status();
+    let body = response
+        .text()
+        .map_err(|e| format!("Failed to read ASR API response: {}", e))?;
+
+    if !status.is_success() {
+        let compact: String = body.chars().take(500).collect();
+        return Err(format!("ASR API returned {}: {}", status, compact));
+    }
+
+    let json: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("Invalid ASR API JSON: {}", e))?;
+    json.get("text")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "ASR API response did not contain text".to_string())
+}
+
+fn postprocess_api_text(
+    mut text: String,
+    dictionary: &UserDictionary,
+    output_script: &str,
+) -> String {
+    if contains_chinese(&text) {
+        text = match output_script {
+            "zh-TW" => to_traditional_chinese(&text),
+            _ => to_simplified_chinese(&text),
+        };
+    }
+    if dictionary.enabled && !dictionary.entries.is_empty() {
+        let matcher = DictionaryMatcher::new(&dictionary.entries, dictionary.threshold);
+        text = matcher.apply(&text);
+    }
+    text
+}
+
 /// Transcribe audio using the scene's configured model
 #[tauri::command]
 pub async fn transcribe_audio(
@@ -362,6 +466,33 @@ pub async fn transcribe_audio(
     // 先解码音频（不持有锁，避免阻塞）
     let audio_samples = decode_audio_to_samples(&request.audio_path)?;
     info!("Audio decoded: {} samples", audio_samples.len());
+
+    let api_config = {
+        let config = services
+            .config
+            .lock()
+            .map_err(|e| format!("Failed to lock config: {}", e))?;
+        config.asr_api.clone()
+    };
+    if api_config.enabled {
+        let samples = audio_samples.clone();
+        let api = api_config.clone();
+        let text = tokio::task::spawn_blocking(move || transcribe_samples_via_api(&samples, &api))
+            .await
+            .map_err(|e| format!("ASR API worker failed: {}", e))??;
+        let (dictionary, output_script) = {
+            let config = services
+                .config
+                .lock()
+                .map_err(|e| format!("Failed to lock config: {}", e))?;
+            (config.user_dictionary.clone(), config.output_script.clone())
+        };
+        return Ok(TranscribeResponse {
+            text: postprocess_api_text(text, &dictionary, &output_script),
+            language: None,
+            segments: Vec::new(),
+        });
+    }
 
     // 获取模型（Arc 方案：获取后立即释放锁）
     let loaded_model: std::sync::Arc<crate::model_manager::LoadedModel> = {
@@ -457,6 +588,36 @@ pub fn transcribe_samples_internal(
 ) -> Result<TranscribeResultInternal, String> {
     let total_start = std::time::Instant::now();
     let audio_duration_ms = (samples.len() / 16) as u64; // 16kHz
+
+    // API ASR is independent from the text-polishing provider. When enabled it
+    // bypasses the local ModelManager entirely.
+    let api_config = {
+        let config = services
+            .config
+            .lock()
+            .map_err(|e| format!("Failed to lock config: {}", e))?;
+        config.asr_api.clone()
+    };
+    if api_config.enabled {
+        let transcribe_start = std::time::Instant::now();
+        let text = transcribe_samples_via_api(samples, &api_config)?;
+        let transcribe_ms = transcribe_start.elapsed().as_millis() as u64;
+        let (dictionary, output_script) = {
+            let config = services
+                .config
+                .lock()
+                .map_err(|e| format!("Failed to lock config: {}", e))?;
+            (config.user_dictionary.clone(), config.output_script.clone())
+        };
+
+        return Ok(TranscribeResultInternal {
+            text: postprocess_api_text(text, &dictionary, &output_script),
+            model_id: format!("api:{}", api_config.model),
+            transcribe_time_ms: transcribe_ms,
+            audio_duration_ms,
+            device: "API".to_string(),
+        });
+    }
     debug!(
         "[Transcribe] 🔵 开始识别: {} 样本, 时长 {}ms, 场景 {}",
         samples.len(),
@@ -722,6 +883,53 @@ pub async fn transcribe_audio_streaming(
 
     // 每次处理 30 秒
     const CHUNK_DURATION_SECS: f32 = 30.0;
+
+    // 文件转写和麦克风使用相同的 ASR provider 选择。
+    let api_config = {
+        let config = services
+            .config
+            .lock()
+            .map_err(|e| format!("Failed to lock config: {}", e))?;
+        config.asr_api.clone()
+    };
+    if api_config.enabled {
+        while let Some(chunk_samples) = decoder
+            .next_chunk(CHUNK_DURATION_SECS)
+            .map_err(|e| format!("Failed to decode chunk: {}", e))?
+        {
+            chunk_index += 1;
+            let api = api_config.clone();
+            let text = tokio::task::spawn_blocking(move || {
+                transcribe_samples_via_api(&chunk_samples, &api)
+            })
+            .await
+            .map_err(|e| format!("ASR API worker failed: {}", e))??;
+
+            if !all_text.is_empty() && !text.is_empty() {
+                all_text.push(' ');
+            }
+            all_text.push_str(&text);
+
+            let progress = decoder.progress();
+            let _ = app_handle.emit("transcribe-streaming-progress", &serde_json::json!({
+                "current": chunk_index,
+                "percent": (progress * 100.0) as i32
+            }));
+        }
+
+        let (dictionary, output_script) = {
+            let config = services
+                .config
+                .lock()
+                .map_err(|e| format!("Failed to lock config: {}", e))?;
+            (config.user_dictionary.clone(), config.output_script.clone())
+        };
+        return Ok(TranscribeResponse {
+            text: postprocess_api_text(all_text, &dictionary, &output_script),
+            language: None,
+            segments: Vec::new(),
+        });
+    }
 
     // 获取模型（Arc 方案）
     let loaded_model: std::sync::Arc<crate::model_manager::LoadedModel> = {
