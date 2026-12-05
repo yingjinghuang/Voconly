@@ -1438,13 +1438,16 @@ function App() {
     }
 
     // 使用全局 ASR 模型配置
-    const fullModelId = config?.globalModelConfig?.asrModel
-      ? getFullModelId(config.globalModelConfig.asrModel)
-      : '';
+    const usingApiAsr = config?.asrApi?.enabled === true;
+    const fullModelId = usingApiAsr
+      ? `api:${config?.asrApi?.model || 'gpt-transcribe'}`
+      : (config?.globalModelConfig?.asrModel
+        ? getFullModelId(config.globalModelConfig.asrModel)
+        : '');
     const model = config?.models?.find(m => m.id === config?.globalModelConfig?.asrModel?.modelId);
 
     // Check if model is currently downloading
-    if (downloadStates[fullModelId]?.downloading) {
+    if (!usingApiAsr && downloadStates[fullModelId]?.downloading) {
       showToast({
         type: 'info',
         title: t('toast.modelDownloading', { name: model?.name || config?.globalModelConfig?.asrModel?.modelId }),
@@ -1508,15 +1511,17 @@ function App() {
       log.info('[Streaming] Segment transcription ENABLED for this session (always active)');
 
       // 2. Check if model exists (async, after showing panel for instant feedback)
-      const modelDownloaded = await checkModelExists(fullModelId);
-      if (!modelDownloaded) {
-        // Model not found, hide panel and show download dialog
-        hideFloatPanelStatus('model-not-found');
-        setPendingModelId(config?.globalModelConfig?.asrModel?.modelId ?? '');
-        setPendingModelName(model?.name || config?.globalModelConfig?.asrModel?.modelId || '');
-        setShowModelDialog(true);
-        isProcessingShortcutRef.current = false;
-        return;
+      if (!usingApiAsr) {
+        const modelDownloaded = await checkModelExists(fullModelId);
+        if (!modelDownloaded) {
+          // Model not found, hide panel and show download dialog
+          hideFloatPanelStatus('model-not-found');
+          setPendingModelId(config?.globalModelConfig?.asrModel?.modelId ?? '');
+          setPendingModelName(model?.name || config?.globalModelConfig?.asrModel?.modelId || '');
+          setShowModelDialog(true);
+          isProcessingShortcutRef.current = false;
+          return;
+        }
       }
 
             const success = await currentRecorder.start(scene.id);
