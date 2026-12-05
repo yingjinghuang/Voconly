@@ -787,7 +787,8 @@
       "asrErrorBadRequest": "API 请求不兼容",
       "asrErrorConnection": "无法连接到语音识别 API",
       "asrErrorSavedText": "已保留已识别内容",
-      "asrErrorCheckSettings": "请检查 API 地址、模型和 Key"
+      "asrErrorCheckSettings": "请检查 API 地址、模型和 Key",
+      "asrErrorPersistentHint": "错误会保留；点击 ✓ 关闭，悬停可查看原始错误"
     },
     "confirmError": "确认",
     "collapsePreview": "折叠预览",
