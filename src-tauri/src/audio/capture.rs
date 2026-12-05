@@ -1070,7 +1070,29 @@ fn run_consumer(
                         }
                     }
 
-                    if let Some(services) = app_handle.try_state::<crate::config::AppServices>() {
+                    // API ASR has provider priority over any previously selected local model.
+                    // Without this guard, a downloaded local model that supports native streaming
+                    // could start StreamRouter and silently bypass the API setting.
+                    let api_asr_enabled = app_handle
+                        .try_state::<crate::config::AppServices>()
+                        .and_then(|services| {
+                            services
+                                .config
+                                .lock()
+                                .ok()
+                                .map(|config| config.asr_api.enabled)
+                        })
+                        .unwrap_or(false);
+
+                    if api_asr_enabled {
+                        use_streaming_channel = false;
+                        stream_router = None;
+                        log::info!(
+                            "[Capture] API ASR enabled; skipping local streaming capability detection"
+                        );
+                    } else if let Some(services) =
+                        app_handle.try_state::<crate::config::AppServices>()
+                    {
                         if let Some(model_manager_guard) = services.model_manager.lock().ok() {
                             if let Some(model_manager) = model_manager_guard.as_ref() {
                                 // 获取场景对应的模型路径（仅 GGUF 模型）
