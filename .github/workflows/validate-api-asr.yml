@@ -1,0 +1,91 @@
+name: Validate API ASR branch
+
+on:
+  push:
+    branches:
+      - feat/api-asr-long-recordings
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v2
+        with:
+          version: 9
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.99.1
+
+      - name: Install Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1.0.0
+        with:
+          vulkan_version: 1.3.296.0
+
+      - name: Install SPIRV-Headers
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git C:\SPIRV-Headers-src
+          mkdir C:\SPIRV-Headers-src\build
+          cd C:\SPIRV-Headers-src\build
+          cmake .. -DCMAKE_INSTALL_PREFIX=C:\SPIRV-Headers
+          cmake --build . --config Release --target install
+          echo "SPIRV_HEADERS_DIR=C:\SPIRV-Headers" >> $env:GITHUB_ENV
+          echo "CMAKE_PREFIX_PATH=C:\SPIRV-Headers" >> $env:GITHUB_ENV
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Frontend typecheck and build
+        run: pnpm build
+
+      - name: Build Rust release
+        run: cd src-tauri && cargo build --release
+
+      - name: Copy GPU backend DLLs
+        shell: pwsh
+        run: |
+          $dest = "src-tauri/resources"
+          $dlls = @(
+            "ggml.dll",
+            "ggml-base.dll",
+            "ggml-cpu-alderlake.dll",
+            "ggml-cpu-cannonlake.dll",
+            "ggml-cpu-cascadelake.dll",
+            "ggml-cpu-haswell.dll",
+            "ggml-cpu-icelake.dll",
+            "ggml-cpu-sandybridge.dll",
+            "ggml-cpu-skylakex.dll",
+            "ggml-cpu-sse42.dll",
+            "ggml-cpu-x64.dll",
+            "ggml-vulkan.dll",
+            "transcribe.dll"
+          )
+          foreach ($dll in $dlls) {
+            $src = "src-tauri/target/release/$dll"
+            if (Test-Path $src) {
+              Copy-Item $src $dest -Force
+            }
+          }
+
+      - name: Build Windows installer
+        run: pnpm tauri build
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: voconly-api-asr-windows
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          retention-days: 7
