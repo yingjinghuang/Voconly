@@ -88,6 +88,15 @@ export interface AsrApiConfig {
   timeoutSecs: number;
 }
 
+/** Latest persistent API ASR health issue shown on the home page. */
+export interface AsrApiIssue {
+  kind: 'auth' | 'rate_limit' | 'timeout' | 'not_found' | 'bad_request' | 'connection' | 'unknown';
+  message: string;
+  occurredAt: string;
+  model?: string;
+  baseUrl?: string;
+}
+
 // 模型定义
 export interface Model {
   id: string;
