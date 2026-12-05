@@ -162,6 +162,7 @@
       "parakeet-unified-en-0.6b-Q5_K_M": "英语专项优化，支持流式推理，最低160ms延迟",
       "whisper-large-v3-turbo-Q5_K_M": "99种语言覆盖，内置翻译功能"
     },
+    "recommended": "推荐",
     "configured": "已配置",
     "setup": "配置",
     "downloadModel": "下载模型",
