@@ -1544,7 +1544,7 @@ function App() {
 
     log.debug('Resetting isProcessingShortcutRef to false');
     isProcessingShortcutRef.current = false;
-  }, [config?.scenes, config?.models, config?.globalModelConfig, downloadStates, showToast, t, showFloatPanelStatus, hideFloatPanelStatus]); // 分段转录始终开启，不依赖配置
+  }, [config?.scenes, config?.models, config?.globalModelConfig, config?.asrApi, downloadStates, showToast, t, showFloatPanelStatus, hideFloatPanelStatus]); // 分段转录始终开启，不依赖配置
 
   // Register shortcuts for all scenes
   const { registerShortcutWithResult, setPaused } = useSceneShortcuts(config?.scenes || [], handleShortcutTriggered, recorder.isRecording);
