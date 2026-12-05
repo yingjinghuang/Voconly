@@ -87,7 +87,7 @@
       "currentVersion": "Current version v{{version}}",
       "checkUpdate": "Check for Updates",
       "openReleases": "Download Latest",
-      "codexReleaseHint": "Get Codex edition updates from its download page.",
+      "codexReleaseHint": "Get updates for this fork from its GitHub Releases.",
       "checking": "Checking...",
       "latestVersion": "Already on the latest version",
       "checkFailed": "Failed to check for updates, please try again later"
