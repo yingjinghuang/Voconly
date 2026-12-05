@@ -676,7 +676,9 @@ fn run_consumer(
                     }
                 }
             } else {
-                log::error!("[Partial/Final] AppServices not available");
+                let error = "Speech recognition service is unavailable";
+                log::error!("[Partial/Final] {}", error);
+                super::streaming::emit_streaming_error(&app_handle, error);
                 String::new()
             };
 
