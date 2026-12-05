@@ -139,9 +139,18 @@ jobs:
           }
 
       - name: Build Tauri package
+        if: github.event_name == 'workflow_dispatch'
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: pnpm tauri build
+
+      - name: Build unsigned Tauri package for branch validation
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $env:TAURI_SIGNING_PRIVATE_KEY = $null
+          $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $null
+          pnpm tauri build
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -157,11 +166,10 @@ jobs:
   # ========================================
   build-macos:
     runs-on: macos-latest
-    # 条件：platform 为 'all' 或 'macos' 时才运行
+    # Feature-branch validation: skip macOS on push; keep manual release behavior.
     if: |
-      github.event_name == 'push' ||
-      github.event.inputs.platform == 'all' ||
-      github.event.inputs.platform == 'macos'
+      github.event_name == 'workflow_dispatch' &&
+      (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'macos')
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -236,7 +244,7 @@ jobs:
     needs: [build-windows, build-macos]
     runs-on: ubuntu-latest
     # 使用 if: always() 确保即使某些构建被跳过也能运行
-    if: always() && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success')
+    if: github.event_name == 'workflow_dispatch' && always() && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success')
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
