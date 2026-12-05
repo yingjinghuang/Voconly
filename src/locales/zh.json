@@ -87,7 +87,7 @@
       "currentVersion": "当前版本 v{{version}}",
       "checkUpdate": "检查更新",
       "openReleases": "下载最新版",
-      "codexReleaseHint": "Codex 版通过专用下载页更新。",
+      "codexReleaseHint": "本 fork 通过自己的 GitHub Releases 更新。",
       "checking": "检查中...",
       "latestVersion": "当前已是最新版本",
       "checkFailed": "检查更新失败，请稍后重试"
