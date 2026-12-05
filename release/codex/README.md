@@ -1,7 +1,7 @@
-# Codex Windows releases
+# Windows releases
 
 This fork publishes Windows x64 NSIS installers from reviewed release commits
-on feature/codex-provider-mvp, or from dedicated codex-v* tags. Normal branch
+on main, or from dedicated codex-v* tags. Normal branch
 pushes build the temporary Voconly-Codex-Windows Actions artifact for debugging.
 
 ## Publish a version
@@ -9,7 +9,7 @@ pushes build the temporary Voconly-Codex-Windows Actions artifact for debugging.
 1. Set the same three-part version in the root package of src-tauri/Cargo.toml
    and src-tauri/Cargo.lock. Add release/codex/codex-vVERSION.md.
 2. Commit the reviewed changes with **[codex-release]** in the commit message,
-   then push that commit to feature/codex-provider-mvp.
+   then push that commit to main.
 3. This single run performs the full Windows build and Codex process/protocol
    tests, creates codex-vVERSION at that exact commit, and publishes the release
    automatically after they succeed. No second build or separate tag push is
@@ -43,5 +43,4 @@ build without publishing.
 The Windows job retains the existing Cargo registry, git and target cache.
 Release-profile tests reuse the release build's dependencies. Cache access is
 scoped by GitHub refs, so a first tag build is not guaranteed to reuse a cache
-  created on the feature branch. The release-commit path uses the feature
-  branch's existing cache and avoids a second tag build.
+  created on main. The release-commit path uses main's existing cache and avoids a second tag build.
