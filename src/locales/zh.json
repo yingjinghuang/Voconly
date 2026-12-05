@@ -164,7 +164,6 @@
       "parakeet-unified-en-0.6b-Q5_K_M": "英语专项优化，支持流式推理，最低160ms延迟",
       "whisper-large-v3-turbo-Q5_K_M": "99种语言覆盖，内置翻译功能"
     },
-    "recommended": "推荐",
     "configured": "已配置",
     "setup": "配置",
     "downloadModel": "下载模型",
@@ -778,7 +777,17 @@
       "llmErrorTimeout": "请求超时",
       "llmErrorAuth": "认证失败",
       "llmSkippedTooLong": "文本过长",
-      "initializing": "准备中..."
+      "initializing": "准备中...",
+      "asrErrorPrefix": "语音识别失败",
+      "asrError": "请检查 API 设置",
+      "asrErrorAuth": "API Key 无效或未授权",
+      "asrErrorRateLimit": "额度不足或请求过多",
+      "asrErrorTimeout": "API 请求超时",
+      "asrErrorNotFound": "接口地址或模型不存在",
+      "asrErrorBadRequest": "API 请求不兼容",
+      "asrErrorConnection": "无法连接到语音识别 API",
+      "asrErrorSavedText": "已保留已识别内容",
+      "asrErrorCheckSettings": "请检查 API 地址、模型和 Key"
     },
     "confirmError": "确认",
     "collapsePreview": "折叠预览",
