@@ -423,7 +423,17 @@
     "asrQuantizationPriority": "When multiple quantization versions are available, the system automatically uses the highest precision version (F16 > Q8 > Q6 > Q5 > Q4). Manual selection of quantization version is not supported at this time.",
     "asrDownloadHint": "Download model files to the default models directory, or use 'Import External Models' to add model folders.",
     "modelFileNotFound": "Model file not found",
-    "modelFileNotFoundDesc": "The model file has been removed, please re-download"
+    "modelFileNotFoundDesc": "The model file has been removed, please re-download",
+    "apiAsrTitle": "API Speech Recognition",
+    "apiAsrSubtitle": "Optional remote speech-to-text. When enabled, no downloaded local ASR model is required.",
+    "apiAsrEnable": "Enable API speech recognition",
+    "apiAsrDisable": "Disable API speech recognition",
+    "apiAsrEnabled": "API speech recognition enabled",
+    "apiAsrDisabled": "Switched back to local speech recognition",
+    "apiAsrBaseUrl": "API URL",
+    "apiAsrModel": "Transcription model",
+    "apiAsrKey": "API Key",
+    "apiAsrHint": "Recommended: gpt-transcribe. Custom /audio/transcriptions-compatible endpoints are also supported."
   },
   "dialog": {
     "modelNotDownloaded": "Model not downloaded",
