@@ -1157,6 +1157,8 @@ fn run_consumer(
                     } else if let Some(services) =
                         app_handle.try_state::<crate::config::AppServices>()
                     {
+                        current_soft_threshold_secs = SOFT_THRESHOLD_SECS;
+                        current_hard_threshold_secs = HARD_THRESHOLD_SECS;
                         if let Some(model_manager_guard) = services.model_manager.lock().ok() {
                             if let Some(model_manager) = model_manager_guard.as_ref() {
                                 // 获取场景对应的模型路径（仅 GGUF 模型）
@@ -1189,8 +1191,6 @@ fn run_consumer(
                                             {
                                                 services.model_manager.clone()
                                             } else {
-                        current_soft_threshold_secs = SOFT_THRESHOLD_SECS;
-                        current_hard_threshold_secs = HARD_THRESHOLD_SECS;
                                                 log::error!("[Capture] AppServices not available for streaming");
                                                 use_streaming_channel = false;
                                                 continue;
