@@ -508,7 +508,7 @@ fn transcribe_samples_via_api_once(
     // endpoints on the legacy minimal request unless they explicitly use this model.
     if is_gpt_transcribe_model(&api.model) {
         form = form
-            .text("languages[]", "zh-cn")
+            .text("languages[]", "zh")
             .text("languages[]", "en")
             .text(
                 "prompt",
