@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.5.39] - 2026-12-08
+
+### API-first transcription / API 优先语音识别
+
+- Improved `gpt-transcribe` for Mandarin-English code-switching with explicit language hints, user-dictionary keywords, pronunciation aliases, and finalized rolling context across segments.
+- Short API utterances are buffered across natural pauses; API segmentation is less fragmented (20s soft / 30s hard) while Stop still flushes short commands.
+- User dictionary entries now support pronunciation/alias syntax such as `Jano (亚诺, 雅诺)`, preserve canonical casing, and provide both ASR hints and post-processing fallback correction.
+- Unexpected third-script output (for example Hangul or Japanese kana) triggers a stricter retry, and repeated context echoes are conservatively removed.
+- Light Polish now preserves Chinese-English code-switching, English proper nouns, code, acronyms, and canonical dictionary spellings.
+- Fixed recording-session races that could allow stale ASR results or overlapping workers to leak across recordings.
+- Fixed ASR model switching so it no longer mutates LLM settings; fixed online LLM output-token cap handling and duplicate bogus ASR performance samples.
+- Reduced transcript/prompt/history content in logs for better privacy.
+- Fixed fork auto-update metadata and release URLs so updates come from `yingjinghuang/Voconly`.
+
+- 针对中文 + English 混合输入优化 `gpt-transcribe`：加入明确语言提示、用户词典关键词、发音别名，以及跨分段的 Final rolling context。
+- API 模式会跨自然停顿合并过短语音片段，减少 1–3 秒碎片化请求；分段阈值放宽至 20/30 秒，停止录音时仍会立即 flush 短指令。
+- 用户词典支持 `Jano (亚诺, 雅诺)` 形式的读音/别名，并同时参与 ASR 提示与识别后的兜底纠错，保留主词条标准大小写。
+- 遇到韩文、日文假名等第三种文字系统会严格重试，并保守去除 rolling context 导致的重复前缀。
+- 轻度润色明确保留中英混合边界、英文专有名词、代码、缩写和用户词典标准拼写。
+- 修复旧录音 ASR 结果串入新录音、worker 计数跨 session 失真等竞态问题。
+- 修复切换 ASR 时误改 LLM 配置、在线 LLM token 上限逻辑和 ASR 性能统计重复假样本。
+- 默认日志不再记录完整语音文本、提示词和历史内容。
+- 修复本 fork 的自动更新元数据与下载地址，更新将来自 `yingjinghuang/Voconly`。
+
+===
+
 ## [0.5.38] - 2026-12-05
 
 ### Fork release highlights / 本 fork 更新
