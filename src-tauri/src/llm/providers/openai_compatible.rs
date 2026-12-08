@@ -263,19 +263,17 @@ impl LlmProvider for OpenAiCompatibleProvider {
         // 估算：中文字符 ≈ 1.5-2 tokens，保守用 2，所以 char_count * 5 已经足够
         let input_chars = system_prompt.chars().count() + user_content.chars().count();
 
-        // Provider-specific max_tokens overrides the global setting. Otherwise
-        // respect the global limit instead of silently inflating it.
-        let output_token_limit = self.instance.max_tokens.unwrap_or(config.max_tokens).max(1);
-
         let dynamic_max_tokens = if self.meta.id == "ollama" {
-            // Ollama is local, so keep a tighter estimate and never exceed either
-            // the context window or the configured output limit.
+            // Local models keep the existing global/provider limit semantics.
+            let output_token_limit = self.instance.max_tokens.unwrap_or(config.max_tokens).max(1);
             let computed = (input_chars * 3 / 2).max(100) as u32;
             let context_limit = self.instance.context_limit.unwrap_or(4096);
             computed.min(context_limit).min(output_token_limit)
         } else {
-            // Online providers still get a generous estimate, but the user's
-            // configured max_tokens remains a real upper bound.
+            // Online providers historically allowed long file-processing outputs.
+            // Preserve the 16k default, but when a provider explicitly supplies
+            // max_tokens treat it as a real cap (the previous .max(16384) ignored it).
+            let output_token_limit = self.instance.max_tokens.unwrap_or(16384).max(1);
             let computed = (input_chars * 5).max(100) as u32;
             computed.min(output_token_limit)
         };
