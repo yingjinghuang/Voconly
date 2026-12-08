@@ -397,7 +397,11 @@ fn safe_asr_hint(value: &str) -> Option<String> {
     }
 }
 
-fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool) -> String {
+fn build_gpt_transcribe_prompt(
+    dictionary: &UserDictionary,
+    previous_context: Option<&str>,
+    strict_script: bool,
+) -> String {
     let mut prompt = String::from(
         "Personal voice typing. The speaker uses Mandarin Chinese and English, often code-switching. Transcribe Mandarin in Simplified Chinese and preserve English words, names, acronyms, and technical terms in Latin spelling. Do not translate between Chinese and English.",
     );
@@ -435,6 +439,16 @@ fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool)
         prompt.push_str(&pronunciation_hints.join(" "));
     }
 
+    if let Some(context) = previous_context
+        .map(str::trim)
+        .filter(|context| !context.is_empty())
+    {
+        prompt.push_str(
+            " Previous finalized transcript context (use only to disambiguate the current audio; do not repeat it): ",
+        );
+        prompt.push_str(context);
+    }
+
     if strict_script {
         prompt.push_str(
             " Output must contain only Simplified Chinese characters, Latin letters, digits, whitespace, and ordinary punctuation. Never output Korean Hangul, Japanese kana, Cyrillic, Arabic, Hebrew, Greek, Devanagari, Thai, or other writing systems.",
@@ -469,6 +483,7 @@ fn transcribe_samples_via_api_once(
     samples: &[f32],
     api: &crate::config::AsrApiConfig,
     dictionary: &UserDictionary,
+    previous_context: Option<&str>,
     strict_script: bool,
 ) -> Result<String, String> {
     if samples.is_empty() {
@@ -499,7 +514,7 @@ fn transcribe_samples_via_api_once(
             .text("languages[]", "en")
             .text(
                 "prompt",
-                build_gpt_transcribe_prompt(dictionary, strict_script),
+                build_gpt_transcribe_prompt(dictionary, previous_context, strict_script),
             );
 
         if dictionary.enabled {
@@ -545,28 +560,60 @@ fn transcribe_samples_via_api_once(
         .ok_or_else(|| "ASR API response did not contain text".to_string())
 }
 
+fn strip_repeated_context_prefix(text: &str, previous_context: Option<&str>) -> String {
+    let Some(previous) = previous_context.map(str::trim).filter(|s| !s.is_empty()) else {
+        return text.to_string();
+    };
+
+    let current = text.trim_start();
+    let prev_chars: Vec<char> = previous.chars().collect();
+    let current_chars: Vec<char> = current.chars().collect();
+    let max_overlap = prev_chars.len().min(current_chars.len()).min(80);
+
+    // Only strip a substantial exact echo. Short overlaps such as repeated
+    // discourse markers may be genuinely spoken at the next segment boundary.
+    for overlap in (6..=max_overlap).rev() {
+        if prev_chars[prev_chars.len() - overlap..] == current_chars[..overlap] {
+            return current_chars[overlap..]
+                .iter()
+                .collect::<String>()
+                .trim_start()
+                .to_string();
+        }
+    }
+
+    text.to_string()
+}
+
 fn transcribe_samples_via_api(
     samples: &[f32],
     api: &crate::config::AsrApiConfig,
     dictionary: &UserDictionary,
+    previous_context: Option<&str>,
 ) -> Result<String, String> {
-    let text = transcribe_samples_via_api_once(samples, api, dictionary, false)?;
+    let mut text =
+        transcribe_samples_via_api_once(samples, api, dictionary, previous_context, false)?;
 
     if is_gpt_transcribe_model(&api.model) && contains_unexpected_script(&text) {
         warn!(
             "[Transcribe] gpt-transcribe returned an unexpected script; retrying with a strict zh/en script constraint"
         );
-        let retry = transcribe_samples_via_api_once(samples, api, dictionary, true)?;
-        if contains_unexpected_script(&retry) {
+        text = transcribe_samples_via_api_once(
+            samples,
+            api,
+            dictionary,
+            previous_context,
+            true,
+        )?;
+        if contains_unexpected_script(&text) {
             return Err(
                 "ASR returned text outside the configured Chinese/English scripts after retry"
                     .to_string(),
             );
         }
-        return Ok(retry);
     }
 
-    Ok(text)
+    Ok(strip_repeated_context_prefix(&text, previous_context))
 }
 
 fn postprocess_api_text(
@@ -618,7 +665,7 @@ pub async fn transcribe_audio(
         let api = api_config.clone();
         let dictionary_for_request = api_dictionary.clone();
         let text = tokio::task::spawn_blocking(move || {
-            transcribe_samples_via_api(&samples, &api, &dictionary_for_request)
+            transcribe_samples_via_api(&samples, &api, &dictionary_for_request, None)
         })
         .await
         .map_err(|e| format!("ASR API worker failed: {}", e))??;
@@ -721,6 +768,16 @@ pub fn transcribe_samples_internal(
     scene_id: &str,
     app_handle: Option<&AppHandle>,
 ) -> Result<TranscribeResultInternal, String> {
+    transcribe_samples_internal_with_context(services, samples, scene_id, app_handle, None)
+}
+
+pub fn transcribe_samples_internal_with_context(
+    services: &AppServices,
+    samples: &[f32],
+    scene_id: &str,
+    app_handle: Option<&AppHandle>,
+    previous_context: Option<&str>,
+) -> Result<TranscribeResultInternal, String> {
     let total_start = std::time::Instant::now();
     let audio_duration_ms = (samples.len() / 16) as u64; // 16kHz
 
@@ -739,7 +796,12 @@ pub fn transcribe_samples_internal(
     };
     if api_config.enabled {
         let transcribe_start = std::time::Instant::now();
-        let text = transcribe_samples_via_api(samples, &api_config, &api_dictionary)?;
+        let text = transcribe_samples_via_api(
+            samples,
+            &api_config,
+            &api_dictionary,
+            previous_context,
+        )?;
         let transcribe_ms = transcribe_start.elapsed().as_millis() as u64;
 
         return Ok(TranscribeResultInternal {
@@ -1017,12 +1079,16 @@ pub async fn transcribe_audio_streaming(
     const CHUNK_DURATION_SECS: f32 = 30.0;
 
     // 文件转写和麦克风使用相同的 ASR provider 选择。
-    let api_config = {
+    let (api_config, api_dictionary, api_output_script) = {
         let config = services
             .config
             .lock()
             .map_err(|e| format!("Failed to lock config: {}", e))?;
-        config.asr_api.clone()
+        (
+            config.asr_api.clone(),
+            config.user_dictionary.clone(),
+            config.output_script.clone(),
+        )
     };
     if api_config.enabled {
         while let Some(chunk_samples) = decoder
@@ -1031,12 +1097,30 @@ pub async fn transcribe_audio_streaming(
         {
             chunk_index += 1;
             let api = api_config.clone();
-            let text = tokio::task::spawn_blocking(move || {
-                transcribe_samples_via_api(&chunk_samples, &api)
+            let dictionary = api_dictionary.clone();
+            let previous_context: Option<String> = if all_text.is_empty() {
+                None
+            } else {
+                let total = all_text.chars().count();
+                Some(if total <= 300 {
+                    all_text.clone()
+                } else {
+                    all_text.chars().skip(total - 300).collect()
+                })
+            };
+
+            let raw_text = tokio::task::spawn_blocking(move || {
+                transcribe_samples_via_api(
+                    &chunk_samples,
+                    &api,
+                    &dictionary,
+                    previous_context.as_deref(),
+                )
             })
             .await
             .map_err(|e| format!("ASR API worker failed: {}", e))??;
 
+            let text = postprocess_api_text(raw_text, &api_dictionary, &api_output_script);
             if !all_text.is_empty() && !text.is_empty() {
                 all_text.push(' ');
             }
@@ -1049,15 +1133,8 @@ pub async fn transcribe_audio_streaming(
             }));
         }
 
-        let (dictionary, output_script) = {
-            let config = services
-                .config
-                .lock()
-                .map_err(|e| format!("Failed to lock config: {}", e))?;
-            (config.user_dictionary.clone(), config.output_script.clone())
-        };
         return Ok(TranscribeResponse {
-            text: postprocess_api_text(all_text, &dictionary, &output_script),
+            text: all_text,
             language: None,
             segments: Vec::new(),
         });
@@ -1186,4 +1263,57 @@ pub async fn transcribe_audio_streaming(
     );
 
     Ok(response)
+}
+
+#[cfg(test)]
+mod api_asr_tests {
+    use super::*;
+    use crate::dictionary::{DictionaryEntry, UserDictionary};
+
+    #[test]
+    fn gpt_prompt_contains_code_switching_context_and_pronunciation() {
+        let dictionary = UserDictionary {
+            enabled: true,
+            entries: vec![DictionaryEntry {
+                word: "Jano".to_string(),
+                aliases: vec!["亚诺".to_string(), "雅诺".to_string()],
+            }],
+            threshold: 0.13,
+            raw_text: None,
+        };
+
+        let prompt = build_gpt_transcribe_prompt(
+            &dictionary,
+            Some("我刚才和 Jano 讨论了 StreetTime"),
+            false,
+        );
+
+        assert!(prompt.contains("Mandarin Chinese and English"));
+        assert!(prompt.contains("Jano may be pronounced like 亚诺 / 雅诺"));
+        assert!(prompt.contains("Previous finalized transcript context"));
+        assert!(prompt.contains("StreetTime"));
+    }
+
+    #[test]
+    fn context_echo_is_removed_but_short_repetition_is_preserved() {
+        assert_eq!(
+            strip_repeated_context_prefix(
+                "StreetTime 这个项目下一步要做什么",
+                Some("我们刚刚讨论了 StreetTime"),
+            ),
+            "这个项目下一步要做什么"
+        );
+
+        assert_eq!(
+            strip_repeated_context_prefix("然后然后我们继续", Some("然后")),
+            "然后然后我们继续"
+        );
+    }
+
+    #[test]
+    fn unexpected_scripts_are_detected() {
+        assert!(contains_unexpected_script("这是韩文 테스트"));
+        assert!(contains_unexpected_script("これはテストです"));
+        assert!(!contains_unexpected_script("这是 GPT-transcribe test 123."));
+    }
 }
