@@ -83,3 +83,5 @@ jobs:
           cargo test --locked --manifest-path src-tauri/Cargo.toml --lib dictionary::matcher::tests -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --lib commands::transcribe::tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib audio::realtime_api::tests -- --test-threads=1

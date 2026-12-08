@@ -11,7 +11,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use super::stream_router::{StreamCmd, StreamRouter};
 use super::streaming::{run_stream_worker, StreamingTextEvent};
 use super::{
-    SensitivityLevel, SileroVad, SmoothedVad, VadFrame, VoiceActivityDetector, WHISPER_SAMPLE_RATE,
+    start_realtime_api_worker, supports_realtime_api, RealtimeApiRouter, RealtimeCommit,
+    SensitivityLevel,
+    SileroVad, SmoothedVad, VadFrame, VoiceActivityDetector, WHISPER_SAMPLE_RATE,
 };
 use crate::backends::probe_gguf_capabilities;
 use std::path::PathBuf;
@@ -28,9 +30,14 @@ const MAX_RECV_TIMEOUT_MS: u64 = 5000;
 /// Set to 10s to give a 5-second window (10-15s) to find a pause before hard threshold
 const SOFT_THRESHOLD_SECS: f64 = 10.0;
 
-/// Hard threshold: force segment if exceeded, regardless of VAD state
-/// This is the last resort - should rarely trigger if soft threshold works correctly
+/// Batch/HTTP hard threshold: keep chunks short enough for responsive fallback.
 const HARD_THRESHOLD_SECS: f64 = 15.0;
+
+/// Realtime already streams audio while speech is in progress, so a 15-second
+/// forced cut only harms sentence continuity. Keep a much larger safety boundary
+/// for unusually long speech without a detectable pause.
+const REALTIME_SOFT_THRESHOLD_SECS: f64 = 30.0;
+const REALTIME_HARD_THRESHOLD_SECS: f64 = 60.0;
 
 // ============================================================================
 // Partial/Final 实时转录常量
@@ -100,6 +107,9 @@ enum RecognitionKind {
 struct RecognitionTask {
     /// Recording session generation. Results from older generations are ignored.
     session_id: u64,
+    /// Realtime turn already committed at the VAD boundary. None means use the
+    /// standard HTTP/local transcription path.
+    realtime_commit: Option<RealtimeCommit>,
     /// 音频样本
     samples: Vec<f32>,
     /// 任务类型
@@ -562,6 +572,12 @@ fn run_consumer(
     let mut stream_router: Option<Arc<StreamRouter>> = None;
     let mut stream_active: Arc<AtomicBool>;
     let mut stream_worker_handle: Option<std::thread::JoinHandle<()>> = None;
+
+    // OpenAI API-first path: one persistent Realtime transcription session per
+    // recording. VAD finals are committed as turns through this router.
+    let mut realtime_api_router: Option<Arc<RealtimeApiRouter>> = None;
+    let mut realtime_api_worker_handle: Option<std::thread::JoinHandle<()>> = None;
+
     let mut streaming_mode = false;
     let mut use_streaming_channel = false; // 是否使用流式通道（基于模型能力）
     let mut segment_buffer = Vec::<f32>::new(); // Current segment being collected
@@ -629,6 +645,25 @@ fn run_consumer(
         }
     }
 
+    fn commit_realtime_turn(
+        router: &Option<Arc<RealtimeApiRouter>>,
+    ) -> Option<RealtimeCommit> {
+        let Some(router) = router.as_ref() else {
+            return None;
+        };
+
+        match router.commit_async() {
+            Ok(commit) => Some(commit),
+            Err(error) => {
+                log::warn!(
+                    "[RealtimeASR] Failed to enqueue VAD turn commit; using HTTP fallback: {}",
+                    error
+                );
+                None
+            }
+        }
+    }
+
     /// 生成并行识别任务（用于 Partial/Final 实时转录）
     fn spawn_recognition_task(
         tx: &mpsc::Sender<RecognitionResult>,
@@ -640,6 +675,7 @@ fn run_consumer(
         let app_handle = app_handle.clone();
         let scene_id = scene_id.to_string();
         let session_id = task.session_id;
+        let realtime_commit = task.realtime_commit;
         let segment_index = task.segment_index;
         let version = task.version;
         let kind = task.kind;
@@ -659,30 +695,116 @@ fn run_consumer(
             let services = app_handle.try_state::<crate::config::AppServices>();
 
             let text = if let Some(services) = services {
-                match crate::commands::transcribe::transcribe_samples_internal(
-                    &services,
-                    &samples,
-                    &scene_id,
-                    Some(&app_handle),
-                ) {
-                    Ok(result) => {
-                        // 记录性能数据
-                        if let Some(perf_state) = app_handle.try_state::<crate::commands::performance::PerformanceState>() {
-                            perf_state.0.record(
-                                &result.model_id,
-                                &result.device,
-                                result.audio_duration_ms as f64 / 1000.0,
-                                result.transcribe_time_ms as f64 / 1000.0,
+                // Keep one well-tested HTTP/local path as the fallback. Realtime
+                // is used only for finalized VAD turns; partial previews must never
+                // become conversation context.
+                let run_standard = || {
+                    crate::commands::transcribe::transcribe_samples_internal(
+                        &services,
+                        &samples,
+                        &scene_id,
+                        Some(&app_handle),
+                    )
+                };
+
+                let realtime_result = if kind == RecognitionKind::Final {
+                    realtime_commit.map(|commit| {
+                        let realtime_start = std::time::Instant::now();
+                        commit.wait().and_then(|raw_text| {
+                            if crate::commands::transcribe::contains_unexpected_script(&raw_text) {
+                                return Err(
+                                    "Realtime ASR returned text outside the configured Chinese/English scripts"
+                                        .to_string(),
+                                );
+                            }
+
+                            let (dictionary, output_script, model) = {
+                                let config = services
+                                    .config
+                                    .lock()
+                                    .map_err(|e| format!("Failed to lock config: {}", e))?;
+                                (
+                                    config.user_dictionary.clone(),
+                                    config.output_script.clone(),
+                                    config.asr_api.model.clone(),
+                                )
+                            };
+
+                            let processed = crate::commands::transcribe::postprocess_api_text(
+                                raw_text,
+                                &dictionary,
+                                &output_script,
                             );
+
+                            if let Some(perf_state) = app_handle
+                                .try_state::<crate::commands::performance::PerformanceState>()
+                            {
+                                perf_state.0.record(
+                                    &format!("api-realtime:{}", model),
+                                    "API",
+                                    samples.len() as f64 / WHISPER_SAMPLE_RATE as f64,
+                                    realtime_start.elapsed().as_secs_f64(),
+                                );
+                            }
+
+                            Ok(processed)
+                        })
+                    })
+                } else {
+                    None
+                };
+
+                match realtime_result {
+                    Some(Ok(text)) => text,
+                    Some(Err(realtime_error)) => {
+                        // A broken WebSocket or unexpected writing system should
+                        // never lose dictated speech. Fall back to the existing
+                        // HTTP transcription route for this turn.
+                        log::warn!(
+                            "[RealtimeASR] Turn failed; falling back to HTTP transcription: {}",
+                            realtime_error
+                        );
+                        match run_standard() {
+                            Ok(result) => {
+                                if let Some(perf_state) = app_handle
+                                    .try_state::<crate::commands::performance::PerformanceState>()
+                                {
+                                    perf_state.0.record(
+                                        &result.model_id,
+                                        &result.device,
+                                        result.audio_duration_ms as f64 / 1000.0,
+                                        result.transcribe_time_ms as f64 / 1000.0,
+                                    );
+                                }
+                                result.text
+                            }
+                            Err(e) => {
+                                log::error!("[Partial/Final] Recognition error after Realtime fallback: {}", e);
+                                super::streaming::emit_streaming_error(&app_handle, &e);
+                                String::new()
+                            }
                         }
-                        result.text
                     }
-                    Err(e) => {
-                        log::error!("[Partial/Final] Recognition error: {}", e);
-                        // 发送错误事件到前端
-                        super::streaming::emit_streaming_error(&app_handle, &e);
-                        String::new()
-                    }
+                    None => match run_standard() {
+                        Ok(result) => {
+                            if let Some(perf_state) = app_handle
+                                .try_state::<crate::commands::performance::PerformanceState>()
+                            {
+                                perf_state.0.record(
+                                    &result.model_id,
+                                    &result.device,
+                                    result.audio_duration_ms as f64 / 1000.0,
+                                    result.transcribe_time_ms as f64 / 1000.0,
+                                );
+                            }
+                            result.text
+                        }
+                        Err(e) => {
+                            log::error!("[Partial/Final] Recognition error: {}", e);
+                            super::streaming::emit_streaming_error(&app_handle, &e);
+                            String::new()
+                        }
+                    },
                 }
             } else {
                 let error = "Speech recognition service is unavailable";
@@ -801,6 +923,19 @@ fn run_consumer(
                         // 这确保了 onset 触发时的 prefill 缓冲被包含在 segment 中
                         let start_idx = processed_samples.len() - added_len;
                         let new_samples = &processed_samples[start_idx..];
+
+                        // Stream speech audio while the user is still talking.
+                        // append() only queues work; network I/O stays off the
+                        // realtime audio capture thread.
+                        if let Some(router) = realtime_api_router.as_ref() {
+                            if let Err(error) = router.append(new_samples) {
+                                log::warn!(
+                                    "[RealtimeASR] Failed to queue live audio; Final will use HTTP fallback: {}",
+                                    error
+                                );
+                            }
+                        }
+
                         segment_buffer.extend_from_slice(new_samples);
 
                         // 累积音频到全量录音 buffer（供 Worker 提取分段）
@@ -831,6 +966,7 @@ fn run_consumer(
                             recognition_version += 1;
                             let task = RecognitionTask {
                                 session_id: recognition_session_id,
+                                realtime_commit: None,
                                 samples: segment_buffer.clone(),
                                 kind: RecognitionKind::Partial,
                                 segment_index: partial_segment_index,
@@ -848,14 +984,27 @@ fn run_consumer(
                         }
 
                         let segment_duration = get_duration_secs(&segment_buffer);
+                        let realtime_turn_active = realtime_api_router.is_some();
+                        let soft_threshold_secs = if realtime_turn_active {
+                            REALTIME_SOFT_THRESHOLD_SECS
+                        } else {
+                            SOFT_THRESHOLD_SECS
+                        };
+                        let hard_threshold_secs = if realtime_turn_active {
+                            REALTIME_HARD_THRESHOLD_SECS
+                        } else {
+                            HARD_THRESHOLD_SECS
+                        };
+
                         log::debug!("[Streaming] Voice detected, added {} samples, segment_buffer now {} samples ({:.2}s)",
                             added_len, segment_buffer.len(), segment_duration);
 
-                        // 【软阈值】超过30秒后，调整VAD更敏感（更容易触发分段）
-                        if segment_duration >= SOFT_THRESHOLD_SECS && !soft_threshold_active {
+                        // Batch fallback looks aggressively for a pause after 10s.
+                        // Realtime can preserve sentence continuity much longer.
+                        if segment_duration >= soft_threshold_secs && !soft_threshold_active {
                             soft_threshold_active = true;
                             log::info!("[Streaming] Soft threshold activated ({:.2}s >= {:.2}s), adjusting VAD sensitivity",
-                                segment_duration, SOFT_THRESHOLD_SECS);
+                                segment_duration, soft_threshold_secs);
 
                             // 动态调整VAD敏感度
                             if let Some(vad_arc) = &vad {
@@ -866,9 +1015,9 @@ fn run_consumer(
 
                         // 【硬阈值】超过阈值后，强制分段（不停止录音）
                         // 这防止用户一直说话不停顿导致音频过长影响ASR识别
-                        if segment_duration >= HARD_THRESHOLD_SECS {
+                        if segment_duration >= hard_threshold_secs {
                             log::info!("[Streaming] Hard threshold triggered ({:.2}s >= {:.2}s), forcing segment emit",
-                                segment_duration, HARD_THRESHOLD_SECS);
+                                segment_duration, hard_threshold_secs);
 
                             // ===== Partial/Final: 触发 Final 识别 =====
                             // 硬阈值分段时，发送 Final 识别结果
@@ -876,6 +1025,7 @@ fn run_consumer(
                                 recognition_version += 1;
                                 let task = RecognitionTask {
                                     session_id: recognition_session_id,
+                                    realtime_commit: commit_realtime_turn(&realtime_api_router),
                                     samples: segment_buffer.clone(),
                                     kind: RecognitionKind::Final,
                                     segment_index: partial_segment_index,
@@ -920,6 +1070,7 @@ fn run_consumer(
                             recognition_version += 1;
                             let task = RecognitionTask {
                                 session_id: recognition_session_id,
+                                realtime_commit: commit_realtime_turn(&realtime_api_router),
                                 samples: segment_buffer.clone(),
                                 kind: RecognitionKind::Final,
                                 segment_index: partial_segment_index,
@@ -1042,7 +1193,12 @@ fn run_consumer(
         // 如果有空闲 Worker 且队列不为空，启动新任务
         while active_recognition_threads < MAX_PARALLEL_RECOGNITIONS && !pending_queue.is_empty() {
             if let Some(task) = pending_queue.pop() {
-                spawn_recognition_task(&recognition_tx, task, &app_handle, &current_scene_id);
+                spawn_recognition_task(
+                    &recognition_tx,
+                    task,
+                    &app_handle,
+                    &current_scene_id,
+                );
                 active_recognition_threads += 1;
                 log::debug!("[Queue] Started task from queue, active_threads={}, queue_size={}",
                     active_recognition_threads, pending_queue.tasks.len());
@@ -1099,25 +1255,50 @@ fn run_consumer(
                     }
 
                     // API ASR has provider priority over any previously selected local model.
-                    // Without this guard, a downloaded local model that supports native streaming
-                    // could start StreamRouter and silently bypass the API setting.
-                    let api_asr_enabled = app_handle
+                    // Snapshot the API + dictionary once per recording so a persistent Realtime
+                    // session can carry context across all VAD-finalized turns.
+                    let api_session_config = app_handle
                         .try_state::<crate::config::AppServices>()
                         .and_then(|services| {
-                            services
-                                .config
-                                .lock()
-                                .ok()
-                                .map(|config| config.asr_api.enabled)
-                        })
+                            services.config.lock().ok().map(|config| {
+                                (config.asr_api.clone(), config.user_dictionary.clone())
+                            })
+                        });
+                    let api_asr_enabled = api_session_config
+                        .as_ref()
+                        .map(|(api, _)| api.enabled)
                         .unwrap_or(false);
+
+                    // Dispose any stale router from a previous session. If an old
+                    // recognition task still owns it, its Arc keeps that worker alive
+                    // just long enough to finish; session-id guards discard the result.
+                    if let Some(router) = realtime_api_router.take() {
+                        router.cancel();
+                    }
+                    if realtime_api_worker_handle.take().is_some() {
+                        log::debug!("[RealtimeASR] Detached previous worker handle");
+                    }
 
                     if api_asr_enabled {
                         use_streaming_channel = false;
                         stream_router = None;
-                        log::info!(
-                            "[Capture] API ASR enabled; skipping local streaming capability detection"
-                        );
+
+                        if let Some((api, dictionary)) = api_session_config {
+                            if supports_realtime_api(&api) {
+                                let (router, worker) =
+                                    start_realtime_api_worker(api.clone(), dictionary);
+                                realtime_api_router = Some(router);
+                                realtime_api_worker_handle = Some(worker);
+                                log::info!(
+                                    "[RealtimeASR] API microphone session will use persistent Realtime transport with model {}",
+                                    api.model
+                                );
+                            } else {
+                                log::info!(
+                                    "[Capture] API ASR enabled but Realtime transport is unavailable; using HTTP transcription"
+                                );
+                            }
+                        }
                     } else if let Some(services) =
                         app_handle.try_state::<crate::config::AppServices>()
                     {
@@ -1299,6 +1480,7 @@ fn run_consumer(
                             recognition_version += 1;
                             let task = RecognitionTask {
                                 session_id: recognition_session_id,
+                                realtime_commit: commit_realtime_turn(&realtime_api_router),
                                 samples: segment_buffer.clone(),
                                 kind: RecognitionKind::Final,
                                 segment_index: partial_segment_index,
@@ -1325,7 +1507,12 @@ fn run_consumer(
                             // 先尝试从队列取任务执行（如果还有空闲 Worker）
                             while active_recognition_threads < MAX_PARALLEL_RECOGNITIONS && !pending_queue.is_empty() {
                                 if let Some(task) = pending_queue.pop() {
-                                    spawn_recognition_task(&recognition_tx, task, &app_handle, &current_scene_id);
+                                    spawn_recognition_task(
+                                        &recognition_tx,
+                                        task,
+                                        &app_handle,
+                                        &current_scene_id,
+                                    );
                                     active_recognition_threads += 1;
                                     log::info!("[Stop] Started queued task, active_threads={}", active_recognition_threads);
                                 }
@@ -1434,6 +1621,24 @@ fn run_consumer(
 
                         // 重置 VAD 敏感度
                         reset_vad_sensitivity(&mut soft_threshold_active, &vad, "Stop");
+                    }
+
+                    // Close the API Realtime session after all queued finalized turns
+                    // have been collected. On an abnormal timeout, detach instead of
+                    // blocking Stop indefinitely; the session-id guard protects the next recording.
+                    if let Some(router) = realtime_api_router.take() {
+                        router.cancel();
+                    }
+                    if let Some(handle) = realtime_api_worker_handle.take() {
+                        if active_recognition_threads == 0 {
+                            let _ = handle.join();
+                            log::info!("[RealtimeASR] Worker joined after recording stop");
+                        } else {
+                            log::warn!(
+                                "[RealtimeASR] Detaching worker after stop with {} recognition task(s) still active",
+                                active_recognition_threads
+                            );
+                        }
                     }
 
                     // Drain remaining audio - minimal timeout for fast response
@@ -1549,6 +1754,13 @@ fn run_consumer(
                         log::info!("[Capture] Cancel: stream router cleared");
                     }
 
+                    if let Some(router) = realtime_api_router.take() {
+                        router.cancel();
+                    }
+                    if realtime_api_worker_handle.take().is_some() {
+                        log::info!("[RealtimeASR] Cancelled API transcription worker");
+                    }
+
                     stop_flag.store(false, Ordering::Relaxed);
                     log::info!("Recording cancelled, all data discarded");
                 }
@@ -1558,6 +1770,10 @@ fn run_consumer(
                 }
                 Cmd::Shutdown => {
                     stop_flag.store(true, Ordering::Relaxed);
+                    if let Some(router) = realtime_api_router.take() {
+                        router.cancel();
+                    }
+                    let _ = realtime_api_worker_handle.take();
                     return;
                 }
             }

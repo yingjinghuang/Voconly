@@ -380,7 +380,7 @@ fn remote_asr_endpoint(base_url: &str) -> String {
     }
 }
 
-fn is_gpt_transcribe_model(model: &str) -> bool {
+pub(crate) fn is_gpt_transcribe_model(model: &str) -> bool {
     model.trim().eq_ignore_ascii_case("gpt-transcribe")
 }
 
@@ -397,7 +397,20 @@ fn safe_asr_hint(value: &str) -> Option<String> {
     }
 }
 
-fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool) -> String {
+pub(crate) fn gpt_transcribe_keywords(dictionary: &UserDictionary) -> Vec<String> {
+    if !dictionary.enabled {
+        return Vec::new();
+    }
+
+    dictionary
+        .entries
+        .iter()
+        .filter_map(|entry| safe_asr_hint(&entry.word))
+        .take(50)
+        .collect()
+}
+
+pub(crate) fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool) -> String {
     let mut prompt = String::from(
         "Personal voice typing. The speaker uses Mandarin Chinese and English, often code-switching. Transcribe Mandarin in Simplified Chinese and preserve English words, names, acronyms, and technical terms in Latin spelling. Do not translate between Chinese and English.",
     );
@@ -445,7 +458,7 @@ fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool)
     prompt.chars().take(4000).collect()
 }
 
-fn contains_unexpected_script(text: &str) -> bool {
+pub(crate) fn contains_unexpected_script(text: &str) -> bool {
     text.chars().any(|c| {
         let u = c as u32;
         matches!(
@@ -495,22 +508,15 @@ fn transcribe_samples_via_api_once(
     // endpoints on the legacy minimal request unless they explicitly use this model.
     if is_gpt_transcribe_model(&api.model) {
         form = form
-            .text("languages[]", "zh-cn")
+            .text("languages[]", "zh")
             .text("languages[]", "en")
             .text(
                 "prompt",
                 build_gpt_transcribe_prompt(dictionary, strict_script),
             );
 
-        if dictionary.enabled {
-            for keyword in dictionary
-                .entries
-                .iter()
-                .filter_map(|entry| safe_asr_hint(&entry.word))
-                .take(50)
-            {
-                form = form.text("keywords[]", keyword);
-            }
+        for keyword in gpt_transcribe_keywords(dictionary) {
+            form = form.text("keywords[]", keyword);
         }
     }
 
@@ -569,7 +575,7 @@ fn transcribe_samples_via_api(
     Ok(text)
 }
 
-fn postprocess_api_text(
+pub(crate) fn postprocess_api_text(
     mut text: String,
     dictionary: &UserDictionary,
     output_script: &str,
@@ -1017,12 +1023,16 @@ pub async fn transcribe_audio_streaming(
     const CHUNK_DURATION_SECS: f32 = 30.0;
 
     // 文件转写和麦克风使用相同的 ASR provider 选择。
-    let api_config = {
+    let (api_config, api_dictionary, api_output_script) = {
         let config = services
             .config
             .lock()
             .map_err(|e| format!("Failed to lock config: {}", e))?;
-        config.asr_api.clone()
+        (
+            config.asr_api.clone(),
+            config.user_dictionary.clone(),
+            config.output_script.clone(),
+        )
     };
     if api_config.enabled {
         while let Some(chunk_samples) = decoder
@@ -1031,8 +1041,9 @@ pub async fn transcribe_audio_streaming(
         {
             chunk_index += 1;
             let api = api_config.clone();
+            let dictionary = api_dictionary.clone();
             let text = tokio::task::spawn_blocking(move || {
-                transcribe_samples_via_api(&chunk_samples, &api)
+                transcribe_samples_via_api(&chunk_samples, &api, &dictionary)
             })
             .await
             .map_err(|e| format!("ASR API worker failed: {}", e))??;
@@ -1049,15 +1060,8 @@ pub async fn transcribe_audio_streaming(
             }));
         }
 
-        let (dictionary, output_script) = {
-            let config = services
-                .config
-                .lock()
-                .map_err(|e| format!("Failed to lock config: {}", e))?;
-            (config.user_dictionary.clone(), config.output_script.clone())
-        };
         return Ok(TranscribeResponse {
-            text: postprocess_api_text(all_text, &dictionary, &output_script),
+            text: postprocess_api_text(all_text, &api_dictionary, &api_output_script),
             language: None,
             segments: Vec::new(),
         });

@@ -2,7 +2,9 @@
 //! 提供 LLM 相关的 Tauri 命令
 
 use crate::commands::performance::LlmPerformanceState;
-use crate::commands::transcribe::{contains_chinese, to_traditional_chinese};
+use crate::commands::transcribe::{
+    contains_chinese, contains_unexpected_script, to_traditional_chinese,
+};
 use crate::config::AppServices;
 use crate::llm::{
     empty_to_none, get_provider_meta_list, migrate_prompt, LlmConfig, LlmProfile, LlmProgressEvent,
@@ -53,6 +55,80 @@ fn get_preset_prompt(presets: Option<&UserPromptPresets>, preset_name: &str) -> 
     };
     result.unwrap_or_default().to_string()
 }
+
+fn apply_voice_typing_language_guard(prompt: String, prompt_type: &str) -> String {
+    let effective_type = if prompt_type.is_empty() {
+        "lightPolish"
+    } else {
+        prompt_type
+    };
+
+    if !matches!(effective_type, "lightPolish" | "professionalPolish") {
+        return prompt;
+    }
+
+    format!(
+        "{}\n\n[Voice typing language preservation]\n- Preserve Chinese-English code-switching. Do not translate English names, project names, model names, software names, acronyms, or technical terms into Chinese, and do not translate Chinese into English unless the source itself does so.\n- Preserve canonical Latin spelling for proper nouns and user-dictionary terms.\n- Never introduce Korean Hangul, Japanese kana, Cyrillic, Arabic, or any other third-language writing system that is not present in the source text.\n- When uncertain, prefer the source wording over creative rewriting.",
+        prompt
+    )
+}
+fn voice_typing_temperature(configured: f32, prompt_type: &str) -> f32 {
+    let effective_type = if prompt_type.is_empty() {
+        "lightPolish"
+    } else {
+        prompt_type
+    };
+
+    match effective_type {
+        "lightPolish" => configured.min(0.2),
+        "professionalPolish" => configured.min(0.3),
+        _ => configured,
+    }
+}
+
+fn voice_typing_timeout_secs(prompt_type: &str) -> u64 {
+    let effective_type = if prompt_type.is_empty() {
+        "lightPolish"
+    } else {
+        prompt_type
+    };
+
+    match effective_type {
+        "lightPolish" => 45,
+        "professionalPolish" | "translate" => 60,
+        "optimizePrompt" => 90,
+        "meetingSecretary" => 120,
+        _ => 90,
+    }
+}
+
+fn should_guard_voice_output(prompt_type: &str) -> bool {
+    let effective_type = if prompt_type.is_empty() {
+        "lightPolish"
+    } else {
+        prompt_type
+    };
+    matches!(effective_type, "lightPolish" | "professionalPolish")
+}
+
+fn enforce_voice_output_scripts(
+    source_text: &str,
+    prompt_type: &str,
+    response: &mut LlmResponse,
+) {
+    if response.success
+        && should_guard_voice_output(prompt_type)
+        && contains_unexpected_script(&response.text)
+    {
+        log::warn!(
+            "[LLM] Rejected polished voice output because it introduced an unexpected writing system"
+        );
+        response.success = false;
+        response.text = source_text.to_string();
+        response.error = Some("UNEXPECTED_SCRIPT".to_string());
+    }
+}
+
 
 /// 从全局配置构建 LlmConfig 的辅助函数
 /// 返回 (LlmConfig, ProviderMeta, LlmProviderInstance) 或错误信息
@@ -294,6 +370,8 @@ async fn process_text_with_shared_config(
         text.chars().count()
     );
 
+    let is_voice_scene = scene_id.is_some();
+
     // 获取全局 LLM 配置 + 场景提示词
     let (llm_config, prompt_type, custom_prompt, provider_id) = {
         let config = services.config.lock().unwrap();
@@ -438,6 +516,12 @@ async fn process_text_with_shared_config(
         }
     };
 
+    let user_prompt = if is_voice_scene {
+        apply_voice_typing_language_guard(user_prompt, &prompt_type)
+    } else {
+        user_prompt
+    };
+
     info!("[LLM] User prompt type: {}", if custom_prompt.is_some() { "custom" } else { &prompt_type });
     debug!(
         "[LLM] User prompt template length: {} chars",
@@ -457,11 +541,19 @@ async fn process_text_with_shared_config(
             base_url: provider_instance.base_url.clone(),
             api_key: provider_instance.api_key.clone(),
             model: llm_config.model.clone(),
-            timeout_secs: 3600, // 60分钟，大文本处理需要足够时间
+            timeout_secs: if is_voice_scene {
+                voice_typing_timeout_secs(&prompt_type)
+            } else {
+                3600
+            },
         },
         system_prompt: user_prompt.clone(),
         max_tokens: llm_config.max_tokens,
-        temperature: llm_config.temperature,
+        temperature: if is_voice_scene {
+            voice_typing_temperature(llm_config.temperature, &prompt_type)
+        } else {
+            llm_config.temperature
+        },
     };
 
     info!(
@@ -484,9 +576,15 @@ async fn process_text_with_shared_config(
     let text_len = text.chars().count() as u32;  // 使用字符数，而非字节长度
     let model_id = llm_config.provider.model.clone();
 
-    let result = tokio::time::timeout(timeout, llm_service.process_text(&text))
+    let mut result = tokio::time::timeout(timeout, llm_service.process_text(&text))
         .await
         .map_err(|_| format!("LLM 请求超时（{}秒）", timeout_secs))?;
+
+    if is_voice_scene {
+        if let Ok(ref mut response) = result {
+            enforce_voice_output_scripts(&text, &prompt_type, response);
+        }
+    }
 
     // 记录性能数据（使用毫秒）
     let elapsed_ms = start_time.elapsed().as_millis() as f64;
@@ -666,6 +764,8 @@ pub async fn llm_process_text_for_scene_with_progress(
         }
     };
 
+    let user_prompt = apply_voice_typing_language_guard(user_prompt, &prompt_type);
+
     info!("[LLM] User prompt type: {}", if custom_prompt.is_some() { "custom" } else { &prompt_type });
     debug!(
         "[LLM] User prompt template length: {} chars",
@@ -684,11 +784,11 @@ pub async fn llm_process_text_for_scene_with_progress(
             base_url: provider_instance.base_url.clone(),
             api_key: provider_instance.api_key.clone(),
             model: llm_config.model.clone(),
-            timeout_secs: 3600, // 60分钟，大文本处理需要足够时间
+            timeout_secs: voice_typing_timeout_secs(&prompt_type),
         },
         system_prompt: user_prompt.clone(),
         max_tokens: llm_config.max_tokens,
-        temperature: llm_config.temperature,
+        temperature: voice_typing_temperature(llm_config.temperature, &prompt_type),
     };
 
     info!(
@@ -753,6 +853,10 @@ pub async fn llm_process_text_for_scene_with_progress(
     )
     .await
     .map_err(|_| format!("LLM 请求超时（{}秒）", timeout_secs))?;
+
+    if let Ok(ref mut response) = result {
+        enforce_voice_output_scripts(&text, &prompt_type, response);
+    }
 
     // 记录性能数据（使用毫秒）
     let elapsed_ms = start_time.elapsed().as_millis() as f64;
