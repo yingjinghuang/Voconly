@@ -402,29 +402,33 @@ fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool)
         "Personal voice typing. The speaker uses Mandarin Chinese and English, often code-switching. Transcribe Mandarin in Simplified Chinese and preserve English words, names, acronyms, and technical terms in Latin spelling. Do not translate between Chinese and English.",
     );
 
-    let pronunciation_hints: Vec<String> = dictionary
-        .entries
-        .iter()
-        .filter_map(|entry| {
-            let word = safe_asr_hint(&entry.word)?;
-            let aliases: Vec<String> = entry
-                .aliases
-                .iter()
-                .filter_map(|alias| safe_asr_hint(alias))
-                .collect();
-            if aliases.is_empty() {
-                None
-            } else {
-                Some(format!(
-                    "{} may be pronounced like {}; when that name or term is spoken, spell it as {}.",
-                    word,
-                    aliases.join(" / "),
-                    word
-                ))
-            }
-        })
-        .take(30)
-        .collect();
+    let pronunciation_hints: Vec<String> = if dictionary.enabled {
+        dictionary
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let word = safe_asr_hint(&entry.word)?;
+                let aliases: Vec<String> = entry
+                    .aliases
+                    .iter()
+                    .filter_map(|alias| safe_asr_hint(alias))
+                    .collect();
+                if aliases.is_empty() {
+                    None
+                } else {
+                    Some(format!(
+                        "{} may be pronounced like {}; when that name or term is spoken, spell it as {}.",
+                        word,
+                        aliases.join(" / "),
+                        word
+                    ))
+                }
+            })
+            .take(30)
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     if !pronunciation_hints.is_empty() {
         prompt.push_str(" Vocabulary spelling and pronunciation hints: ");
