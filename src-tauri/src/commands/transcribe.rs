@@ -458,7 +458,7 @@ pub(crate) fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_sc
     prompt.chars().take(4000).collect()
 }
 
-pub(crate) pub(crate) fn contains_unexpected_script(text: &str) -> bool {
+pub(crate) fn contains_unexpected_script(text: &str) -> bool {
     text.chars().any(|c| {
         let u = c as u32;
         matches!(
