@@ -129,6 +129,7 @@ async fn run_worker(
     dictionary: UserDictionary,
 ) {
     let mut socket: Option<RealtimeSocket> = None;
+    let mut disabled_reason: Option<String> = None;
 
     while let Some(cmd) = rx.recv().await {
         match cmd {
@@ -140,6 +141,14 @@ async fn run_worker(
                 break;
             }
             RealtimeApiCmd::Transcribe { samples, reply } => {
+                if let Some(reason) = disabled_reason.as_ref() {
+                    let _ = reply.send(Err(format!(
+                        "Realtime ASR disabled for this recording after an earlier failure: {}",
+                        reason
+                    )));
+                    continue;
+                }
+
                 if socket.is_none() {
                     match connect_and_configure(&api, &dictionary).await {
                         Ok(ws) => {
@@ -147,7 +156,8 @@ async fn run_worker(
                             socket = Some(ws);
                         }
                         Err(error) => {
-                            warn!("[RealtimeASR] Session setup failed: {}", error);
+                            warn!("[RealtimeASR] Session setup failed; HTTP fallback will be used for the rest of this recording: {}", error);
+                            disabled_reason = Some(error.clone());
                             let _ = reply.send(Err(error));
                             continue;
                         }
@@ -164,7 +174,8 @@ async fn run_worker(
                 // A failed turn may leave the socket state ambiguous. Drop it so
                 // the next turn reconnects cleanly; the caller will HTTP-fallback
                 // the current turn.
-                if result.is_err() {
+                if let Err(error) = &result {
+                    disabled_reason = Some(error.clone());
                     if let Some(mut ws) = socket.take() {
                         let _ = ws.close(None).await;
                     }
@@ -201,7 +212,9 @@ async fn connect_and_configure(
             .map_err(|error| format!("Invalid ASR authorization header: {}", error))?,
     );
 
-    let connect_timeout = Duration::from_secs(api.timeout_secs.clamp(10, 30));
+    // WebSocket is an optimization with a lossless HTTP fallback. Fail fast on
+    // blocked/proxied networks instead of making every dictation wait on setup.
+    let connect_timeout = Duration::from_secs(6);
     let (mut ws, _response) = tokio::time::timeout(connect_timeout, connect_async(request))
         .await
         .map_err(|_| "Realtime ASR connection timed out".to_string())?
