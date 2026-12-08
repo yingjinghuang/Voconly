@@ -11,7 +11,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use super::stream_router::{StreamCmd, StreamRouter};
 use super::streaming::{run_stream_worker, StreamingTextEvent};
 use super::{
-    SensitivityLevel, SileroVad, SmoothedVad, VadFrame, VoiceActivityDetector, WHISPER_SAMPLE_RATE,
+    start_realtime_api_worker, supports_realtime_api, RealtimeApiRouter, SensitivityLevel,
+    SileroVad, SmoothedVad, VadFrame, VoiceActivityDetector, WHISPER_SAMPLE_RATE,
 };
 use crate::backends::probe_gguf_capabilities;
 use std::path::PathBuf;
@@ -562,6 +563,12 @@ fn run_consumer(
     let mut stream_router: Option<Arc<StreamRouter>> = None;
     let mut stream_active: Arc<AtomicBool>;
     let mut stream_worker_handle: Option<std::thread::JoinHandle<()>> = None;
+
+    // OpenAI API-first path: one persistent Realtime transcription session per
+    // recording. VAD finals are committed as turns through this router.
+    let mut realtime_api_router: Option<Arc<RealtimeApiRouter>> = None;
+    let mut realtime_api_worker_handle: Option<std::thread::JoinHandle<()>> = None;
+
     let mut streaming_mode = false;
     let mut use_streaming_channel = false; // 是否使用流式通道（基于模型能力）
     let mut segment_buffer = Vec::<f32>::new(); // Current segment being collected
@@ -635,6 +642,7 @@ fn run_consumer(
         task: RecognitionTask,
         app_handle: &AppHandle,
         scene_id: &str,
+        realtime_api_router: Option<Arc<RealtimeApiRouter>>,
     ) {
         let tx = tx.clone();
         let app_handle = app_handle.clone();
@@ -659,30 +667,116 @@ fn run_consumer(
             let services = app_handle.try_state::<crate::config::AppServices>();
 
             let text = if let Some(services) = services {
-                match crate::commands::transcribe::transcribe_samples_internal(
-                    &services,
-                    &samples,
-                    &scene_id,
-                    Some(&app_handle),
-                ) {
-                    Ok(result) => {
-                        // 记录性能数据
-                        if let Some(perf_state) = app_handle.try_state::<crate::commands::performance::PerformanceState>() {
-                            perf_state.0.record(
-                                &result.model_id,
-                                &result.device,
-                                result.audio_duration_ms as f64 / 1000.0,
-                                result.transcribe_time_ms as f64 / 1000.0,
+                // Keep one well-tested HTTP/local path as the fallback. Realtime
+                // is used only for finalized VAD turns; partial previews must never
+                // become conversation context.
+                let run_standard = || {
+                    crate::commands::transcribe::transcribe_samples_internal(
+                        &services,
+                        &samples,
+                        &scene_id,
+                        Some(&app_handle),
+                    )
+                };
+
+                let realtime_result = if kind == RecognitionKind::Final {
+                    realtime_api_router.as_ref().map(|router| {
+                        let realtime_start = std::time::Instant::now();
+                        router.transcribe(&samples).and_then(|raw_text| {
+                            if crate::commands::transcribe::contains_unexpected_script(&raw_text) {
+                                return Err(
+                                    "Realtime ASR returned text outside the configured Chinese/English scripts"
+                                        .to_string(),
+                                );
+                            }
+
+                            let (dictionary, output_script, model) = {
+                                let config = services
+                                    .config
+                                    .lock()
+                                    .map_err(|e| format!("Failed to lock config: {}", e))?;
+                                (
+                                    config.user_dictionary.clone(),
+                                    config.output_script.clone(),
+                                    config.asr_api.model.clone(),
+                                )
+                            };
+
+                            let processed = crate::commands::transcribe::postprocess_api_text(
+                                raw_text,
+                                &dictionary,
+                                &output_script,
                             );
+
+                            if let Some(perf_state) = app_handle
+                                .try_state::<crate::commands::performance::PerformanceState>()
+                            {
+                                perf_state.0.record(
+                                    &format!("api-realtime:{}", model),
+                                    "API",
+                                    samples.len() as f64 / WHISPER_SAMPLE_RATE as f64,
+                                    realtime_start.elapsed().as_secs_f64(),
+                                );
+                            }
+
+                            Ok(processed)
+                        })
+                    })
+                } else {
+                    None
+                };
+
+                match realtime_result {
+                    Some(Ok(text)) => text,
+                    Some(Err(realtime_error)) => {
+                        // A broken WebSocket or unexpected writing system should
+                        // never lose dictated speech. Fall back to the existing
+                        // HTTP transcription route for this turn.
+                        log::warn!(
+                            "[RealtimeASR] Turn failed; falling back to HTTP transcription: {}",
+                            realtime_error
+                        );
+                        match run_standard() {
+                            Ok(result) => {
+                                if let Some(perf_state) = app_handle
+                                    .try_state::<crate::commands::performance::PerformanceState>()
+                                {
+                                    perf_state.0.record(
+                                        &result.model_id,
+                                        &result.device,
+                                        result.audio_duration_ms as f64 / 1000.0,
+                                        result.transcribe_time_ms as f64 / 1000.0,
+                                    );
+                                }
+                                result.text
+                            }
+                            Err(e) => {
+                                log::error!("[Partial/Final] Recognition error after Realtime fallback: {}", e);
+                                super::streaming::emit_streaming_error(&app_handle, &e);
+                                String::new()
+                            }
                         }
-                        result.text
                     }
-                    Err(e) => {
-                        log::error!("[Partial/Final] Recognition error: {}", e);
-                        // 发送错误事件到前端
-                        super::streaming::emit_streaming_error(&app_handle, &e);
-                        String::new()
-                    }
+                    None => match run_standard() {
+                        Ok(result) => {
+                            if let Some(perf_state) = app_handle
+                                .try_state::<crate::commands::performance::PerformanceState>()
+                            {
+                                perf_state.0.record(
+                                    &result.model_id,
+                                    &result.device,
+                                    result.audio_duration_ms as f64 / 1000.0,
+                                    result.transcribe_time_ms as f64 / 1000.0,
+                                );
+                            }
+                            result.text
+                        }
+                        Err(e) => {
+                            log::error!("[Partial/Final] Recognition error: {}", e);
+                            super::streaming::emit_streaming_error(&app_handle, &e);
+                            String::new()
+                        }
+                    },
                 }
             } else {
                 let error = "Speech recognition service is unavailable";
@@ -1042,7 +1136,13 @@ fn run_consumer(
         // 如果有空闲 Worker 且队列不为空，启动新任务
         while active_recognition_threads < MAX_PARALLEL_RECOGNITIONS && !pending_queue.is_empty() {
             if let Some(task) = pending_queue.pop() {
-                spawn_recognition_task(&recognition_tx, task, &app_handle, &current_scene_id);
+                spawn_recognition_task(
+                    &recognition_tx,
+                    task,
+                    &app_handle,
+                    &current_scene_id,
+                    realtime_api_router.clone(),
+                );
                 active_recognition_threads += 1;
                 log::debug!("[Queue] Started task from queue, active_threads={}, queue_size={}",
                     active_recognition_threads, pending_queue.tasks.len());
@@ -1325,7 +1425,13 @@ fn run_consumer(
                             // 先尝试从队列取任务执行（如果还有空闲 Worker）
                             while active_recognition_threads < MAX_PARALLEL_RECOGNITIONS && !pending_queue.is_empty() {
                                 if let Some(task) = pending_queue.pop() {
-                                    spawn_recognition_task(&recognition_tx, task, &app_handle, &current_scene_id);
+                                    spawn_recognition_task(
+                    &recognition_tx,
+                    task,
+                    &app_handle,
+                    &current_scene_id,
+                    realtime_api_router.clone(),
+                );
                                     active_recognition_threads += 1;
                                     log::info!("[Stop] Started queued task, active_threads={}", active_recognition_threads);
                                 }
