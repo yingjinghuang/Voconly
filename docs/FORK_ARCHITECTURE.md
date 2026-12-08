@@ -35,13 +35,15 @@ When `asr_api.enabled` is true:
 1. local model loading is bypassed;
 2. local native-streaming capability probes are bypassed;
 3. no local model stream router is created for the session;
-4. for the official OpenAI endpoint with `gpt-transcribe` (or `gpt-live-transcribe`), one persistent Realtime transcription WebSocket is created per microphone recording;
-5. VAD-finalized speech segments are committed as turns in that same session, so later turns inherit earlier transcription context;
-6. Realtime input is resampled from the app's 16 kHz mono float pipeline to 24 kHz mono PCM16;
-7. the session receives Chinese/English language hints plus dictionary keywords and pronunciation context;
-8. if Realtime setup or a turn fails, that turn falls back to the existing multipart `/audio/transcriptions` path and the rest of that recording stays on HTTP;
-9. custom OpenAI-compatible endpoints continue to use multipart HTTP;
-10. returned text still goes through the normal dictionary/script post-processing path.
+4. for the official OpenAI endpoint with `gpt-transcribe`, one persistent Realtime transcription WebSocket is created per microphone recording;
+5. speech PCM is appended to that WebSocket while the user is still talking; the local VAD only decides turn boundaries;
+6. at each natural pause, hard 15-second split, or recording stop, the client enqueues an `input_audio_buffer.commit` immediately at the VAD boundary, so audio from the next turn cannot overtake the commit;
+7. all committed turns stay in the same `gpt-transcribe` session, so later turns inherit earlier transcription context;
+8. Realtime input is resampled incrementally from the app's 16 kHz mono float pipeline to 24 kHz mono PCM16 without per-frame padding;
+9. the session receives Chinese/English language hints plus dictionary keywords and pronunciation context;
+10. if Realtime setup, streaming, transcription, or script validation fails, that turn falls back to the existing multipart `/audio/transcriptions` path and the rest of that recording stays on HTTP;
+11. custom OpenAI-compatible endpoints continue to use multipart HTTP;
+12. returned text still goes through the normal dictionary/script post-processing path.
 
 This deterministic routing rule prevents a previously loaded local streaming model from silently taking over an API session while keeping HTTP as a lossless compatibility/failure fallback.
 
