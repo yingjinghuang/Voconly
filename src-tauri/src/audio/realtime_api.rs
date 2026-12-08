@@ -35,8 +35,13 @@ type RealtimeSocket =
     WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 enum RealtimeApiCmd {
-    Transcribe {
-        samples: Vec<f32>,
+    /// Append 16 kHz mono float samples to the current turn. The worker keeps a
+    /// turn-local resampler so arbitrary VAD frame sizes do not introduce padding
+    /// between frames.
+    Append(Vec<f32>),
+    /// Commit the current turn. This command is enqueued synchronously at the VAD
+    /// boundary so samples from the next turn can never overtake the commit.
+    Commit {
         reply: mpsc::Sender<Result<String, String>>,
     },
     Cancel,
@@ -49,20 +54,32 @@ pub struct RealtimeApiRouter {
 }
 
 impl RealtimeApiRouter {
-    /// Transcribe one VAD-finalized turn through the persistent session.
-    pub fn transcribe(&self, samples: &[f32]) -> Result<String, String> {
+    /// Queue audio without blocking the capture thread on network I/O.
+    pub fn append(&self, samples: &[f32]) -> Result<(), String> {
         if samples.is_empty() {
-            return Ok(String::new());
+            return Ok(());
         }
+        self.tx
+            .send(RealtimeApiCmd::Append(samples.to_vec()))
+            .map_err(|_| "Realtime ASR session is not available".to_string())
+    }
 
+    /// Enqueue the turn boundary immediately and return a receiver that a
+    /// recognition worker can wait on without blocking audio capture.
+    pub fn commit_async(
+        &self,
+    ) -> Result<mpsc::Receiver<Result<String, String>>, String> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.tx
-            .send(RealtimeApiCmd::Transcribe {
-                samples: samples.to_vec(),
-                reply: reply_tx,
-            })
+            .send(RealtimeApiCmd::Commit { reply: reply_tx })
             .map_err(|_| "Realtime ASR session is not available".to_string())?;
+        Ok(reply_rx)
+    }
 
+    pub fn wait_for_commit(
+        &self,
+        reply_rx: mpsc::Receiver<Result<String, String>>,
+    ) -> Result<String, String> {
         reply_rx
             .recv_timeout(self.timeout + Duration::from_secs(5))
             .map_err(|_| "Realtime ASR turn timed out".to_string())?
@@ -93,6 +110,84 @@ pub fn supports_realtime_api(api: &AsrApiConfig) -> bool {
             api.model.trim().to_ascii_lowercase().as_str(),
             "gpt-transcribe" | "gpt-live-transcribe"
         )
+}
+
+struct TurnPcmEncoder {
+    resampler: Fft<f32>,
+    input_buffer: Vec<f32>,
+}
+
+impl TurnPcmEncoder {
+    fn new() -> Result<Self, String> {
+        let resampler = Fft::new(
+            INPUT_RATE,
+            REALTIME_RATE,
+            RESAMPLE_CHUNK,
+            1,
+            FixedSync::Input,
+        )
+        .map_err(|error| format!("Failed to create Realtime ASR resampler: {}", error))?;
+        Ok(Self {
+            resampler,
+            input_buffer: Vec::new(),
+        })
+    }
+
+    fn push(&mut self, samples: &[f32]) -> Result<Vec<u8>, String> {
+        self.input_buffer.extend_from_slice(samples);
+        let mut output_samples = Vec::<f32>::new();
+
+        while self.input_buffer.len() >= self.resampler.input_frames_next() {
+            let needed = self.resampler.input_frames_next();
+            let input_chunk: Vec<f32> = self.input_buffer.drain(..needed).collect();
+            process_resample_chunk(&mut self.resampler, &input_chunk, &mut output_samples)?;
+        }
+
+        Ok(float_samples_to_pcm16(&output_samples))
+    }
+
+    fn finish(&mut self) -> Result<Vec<u8>, String> {
+        if self.input_buffer.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let needed = self.resampler.input_frames_next();
+        self.input_buffer.resize(needed, 0.0);
+        let input_chunk: Vec<f32> = self.input_buffer.drain(..).collect();
+        let mut output_samples = Vec::<f32>::new();
+        process_resample_chunk(&mut self.resampler, &input_chunk, &mut output_samples)?;
+        Ok(float_samples_to_pcm16(&output_samples))
+    }
+}
+
+fn process_resample_chunk(
+    resampler: &mut Fft<f32>,
+    input_chunk: &[f32],
+    output_samples: &mut Vec<f32>,
+) -> Result<(), String> {
+    let needed = input_chunk.len();
+    let input_adapter = InterleavedSlice::new(input_chunk, 1, needed)
+        .map_err(|error| format!("Failed to adapt Realtime ASR input: {}", error))?;
+    let output_frames = resampler.output_frames_next();
+    let mut output_buffer = vec![0.0f32; output_frames];
+    let mut output_adapter = InterleavedSlice::new_mut(&mut output_buffer, 1, output_frames)
+        .map_err(|error| format!("Failed to adapt Realtime ASR output: {}", error))?;
+
+    resampler
+        .process_into_buffer(&input_adapter, &mut output_adapter, None)
+        .map_err(|error| format!("Realtime ASR resampling failed: {}", error))?;
+    output_samples.extend_from_slice(&output_buffer);
+    Ok(())
+}
+
+fn float_samples_to_pcm16(samples: &[f32]) -> Vec<u8> {
+    let mut pcm = Vec::with_capacity(samples.len() * 2);
+    for sample in samples {
+        let clamped = sample.clamp(-1.0, 1.0);
+        let value = (clamped * i16::MAX as f32) as i16;
+        pcm.extend_from_slice(&value.to_le_bytes());
+    }
+    pcm
 }
 
 /// Start a dedicated worker for one recording session. Connection/configuration
@@ -130,6 +225,13 @@ async fn run_worker(
 ) {
     let mut socket: Option<RealtimeSocket> = None;
     let mut disabled_reason: Option<String> = None;
+    let mut turn_encoder = match TurnPcmEncoder::new() {
+        Ok(encoder) => encoder,
+        Err(error) => {
+            warn!("[RealtimeASR] Resampler setup failed: {}", error);
+            return;
+        }
+    };
 
     while let Some(cmd) = rx.recv().await {
         match cmd {
@@ -140,12 +242,8 @@ async fn run_worker(
                 info!("[RealtimeASR] Session cancelled");
                 break;
             }
-            RealtimeApiCmd::Transcribe { samples, reply } => {
-                if let Some(reason) = disabled_reason.as_ref() {
-                    let _ = reply.send(Err(format!(
-                        "Realtime ASR disabled for this recording after an earlier failure: {}",
-                        reason
-                    )));
+            RealtimeApiCmd::Append(samples) => {
+                if disabled_reason.is_some() {
                     continue;
                 }
 
@@ -157,6 +255,54 @@ async fn run_worker(
                         }
                         Err(error) => {
                             warn!("[RealtimeASR] Session setup failed; HTTP fallback will be used for the rest of this recording: {}", error);
+                            disabled_reason = Some(error);
+                            continue;
+                        }
+                    }
+                }
+
+                let pcm = match turn_encoder.push(&samples) {
+                    Ok(pcm) => pcm,
+                    Err(error) => {
+                        disabled_reason = Some(error.clone());
+                        warn!("[RealtimeASR] Streaming resample failed: {}", error);
+                        continue;
+                    }
+                };
+
+                if !pcm.is_empty() {
+                    if let Some(ws) = socket.as_mut() {
+                        if let Err(error) = send_audio_append(ws, &pcm).await {
+                            disabled_reason = Some(error.clone());
+                            warn!("[RealtimeASR] Audio append failed; switching this recording to HTTP: {}", error);
+                            if let Some(mut ws) = socket.take() {
+                                let _ = ws.close(None).await;
+                            }
+                        }
+                    }
+                }
+            }
+            RealtimeApiCmd::Commit { reply } => {
+                if let Some(reason) = disabled_reason.as_ref() {
+                    let _ = reply.send(Err(format!(
+                        "Realtime ASR disabled for this recording after an earlier failure: {}",
+                        reason
+                    )));
+                    turn_encoder = match TurnPcmEncoder::new() {
+                        Ok(encoder) => encoder,
+                        Err(error) => {
+                            warn!("[RealtimeASR] Failed to reset resampler: {}", error);
+                            break;
+                        }
+                    };
+                    continue;
+                }
+
+                // A commit can arrive before any append only in an abnormal path.
+                if socket.is_none() {
+                    match connect_and_configure(&api, &dictionary).await {
+                        Ok(ws) => socket = Some(ws),
+                        Err(error) => {
                             disabled_reason = Some(error.clone());
                             let _ = reply.send(Err(error));
                             continue;
@@ -164,16 +310,30 @@ async fn run_worker(
                     }
                 }
 
-                let result = if let Some(ws) = socket.as_mut() {
-                    transcribe_turn(ws, &samples, Duration::from_secs(api.timeout_secs.max(10)))
-                        .await
-                } else {
-                    Err("Realtime ASR socket unavailable".to_string())
+                let result = async {
+                    let tail = turn_encoder.finish()?;
+                    let ws = socket
+                        .as_mut()
+                        .ok_or_else(|| "Realtime ASR socket unavailable".to_string())?;
+                    if !tail.is_empty() {
+                        send_audio_append(ws, &tail).await?;
+                    }
+                    commit_and_wait(ws, Duration::from_secs(api.timeout_secs.max(10))).await
+                }
+                .await;
+
+                // Every committed VAD turn gets a fresh resampler. The WebSocket
+                // session remains persistent, preserving transcript context.
+                turn_encoder = match TurnPcmEncoder::new() {
+                    Ok(encoder) => encoder,
+                    Err(error) => {
+                        warn!("[RealtimeASR] Failed to reset resampler: {}", error);
+                        disabled_reason = Some(error.clone());
+                        let _ = reply.send(Err(error));
+                        continue;
+                    }
                 };
 
-                // A failed turn may leave the socket state ambiguous. Drop it so
-                // the next turn reconnects cleanly; the caller will HTTP-fallback
-                // the current turn.
                 if let Err(error) = &result {
                     disabled_reason = Some(error.clone());
                     if let Some(mut ws) = socket.take() {
@@ -296,13 +456,10 @@ async fn wait_for_session_updated(
     .map_err(|_| "Realtime ASR session configuration timed out".to_string())?
 }
 
-async fn transcribe_turn(
+async fn send_audio_append(
     ws: &mut RealtimeSocket,
-    samples_16k: &[f32],
-    timeout: Duration,
-) -> Result<String, String> {
-    let pcm24 = resample_to_pcm24(samples_16k)?;
-
+    pcm24: &[u8],
+) -> Result<(), String> {
     for chunk in pcm24.chunks(WS_AUDIO_CHUNK_BYTES) {
         let event = json!({
             "type": "input_audio_buffer.append",
@@ -312,7 +469,13 @@ async fn transcribe_turn(
             .await
             .map_err(|error| format!("Realtime ASR audio send failed: {}", error))?;
     }
+    Ok(())
+}
 
+async fn commit_and_wait(
+    ws: &mut RealtimeSocket,
+    timeout: Duration,
+) -> Result<String, String> {
     ws.send(Message::Text(
         json!({"type": "input_audio_buffer.commit"})
             .to_string()
@@ -398,50 +561,9 @@ fn realtime_error_message(event: &Value) -> String {
 }
 
 fn resample_to_pcm24(samples: &[f32]) -> Result<Vec<u8>, String> {
-    if samples.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut resampler = Fft::new(
-        INPUT_RATE,
-        REALTIME_RATE,
-        RESAMPLE_CHUNK,
-        1,
-        FixedSync::Input,
-    )
-    .map_err(|error| format!("Failed to create Realtime ASR resampler: {}", error))?;
-
-    let mut offset = 0usize;
-    let mut output_samples = Vec::<f32>::with_capacity(samples.len() * 3 / 2 + 1024);
-
-    while offset < samples.len() {
-        let needed = resampler.input_frames_next();
-        let remaining = samples.len() - offset;
-        let take = remaining.min(needed);
-        let mut input_chunk = vec![0.0f32; needed];
-        input_chunk[..take].copy_from_slice(&samples[offset..offset + take]);
-        offset += take;
-
-        let input_adapter = InterleavedSlice::new(&input_chunk, 1, needed)
-            .map_err(|error| format!("Failed to adapt Realtime ASR input: {}", error))?;
-        let output_frames = resampler.output_frames_next();
-        let mut output_buffer = vec![0.0f32; output_frames];
-        let mut output_adapter = InterleavedSlice::new_mut(&mut output_buffer, 1, output_frames)
-            .map_err(|error| format!("Failed to adapt Realtime ASR output: {}", error))?;
-
-        resampler
-            .process_into_buffer(&input_adapter, &mut output_adapter, None)
-            .map_err(|error| format!("Realtime ASR resampling failed: {}", error))?;
-
-        output_samples.extend_from_slice(&output_buffer);
-    }
-
-    let mut pcm = Vec::with_capacity(output_samples.len() * 2);
-    for sample in output_samples {
-        let clamped = sample.clamp(-1.0, 1.0);
-        let value = (clamped * i16::MAX as f32) as i16;
-        pcm.extend_from_slice(&value.to_le_bytes());
-    }
+    let mut encoder = TurnPcmEncoder::new()?;
+    let mut pcm = encoder.push(samples)?;
+    pcm.extend_from_slice(&encoder.finish()?);
     Ok(pcm)
 }
 
