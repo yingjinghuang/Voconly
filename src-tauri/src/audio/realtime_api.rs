@@ -258,7 +258,7 @@ async fn wait_for_session_updated(
                 message.map_err(|error| format!("Realtime ASR setup read failed: {}", error))?;
             match message {
                 Message::Text(text) => {
-                    let event: Value = serde_json::from_str(text.as_ref())
+                    let event: Value = serde_json::from_str(text.as_str())
                         .map_err(|error| format!("Invalid Realtime ASR event: {}", error))?;
                     match event.get("type").and_then(Value::as_str).unwrap_or("") {
                         "session.updated" => return Ok(()),
@@ -319,7 +319,7 @@ async fn transcribe_turn(
 
             match message {
                 Message::Text(text) => {
-                    let event: Value = serde_json::from_str(text.as_ref())
+                    let event: Value = serde_json::from_str(text.as_str())
                         .map_err(|error| format!("Invalid Realtime ASR event: {}", error))?;
                     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
 
