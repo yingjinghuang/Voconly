@@ -10,7 +10,7 @@ use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 // Windows 平台：导入 CommandExt trait 以使用 creation_flags 方法
 #[cfg(target_os = "windows")]
@@ -397,9 +397,27 @@ fn safe_asr_hint(value: &str) -> Option<String> {
     }
 }
 
-fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool) -> String {
+fn tail_context(text: &str, max_chars: usize) -> Option<String> {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let chars: Vec<char> = normalized.chars().collect();
+    let start = chars.len().saturating_sub(max_chars);
+    Some(chars[start..].iter().collect())
+}
+
+fn build_gpt_transcribe_prompt(
+    dictionary: &UserDictionary,
+    strict_script: bool,
+    previous_context: Option<&str>,
+) -> String {
+    // Keep this as recording context/style guidance rather than a generic
+    // "please transcribe accurately" instruction. gpt-transcribe uses prompt
+    // primarily for context, vocabulary, continuity and writing conventions.
     let mut prompt = String::from(
-        "Personal voice typing. The speaker uses Mandarin Chinese and English, often code-switching. Transcribe Mandarin in Simplified Chinese and preserve English words, names, acronyms, and technical terms in Latin spelling. Do not translate between Chinese and English.",
+        "个人语音输入 / personal dictation。说话者主要使用普通话和 English，常中英混杂；内容常涉及科研、GIS、编程、AI 和软件。输出习惯：普通话使用简体中文；English names, acronyms and technical terms keep their Latin spelling；中英 code-switching 保持原语言，不互相翻译。",
     );
 
     let pronunciation_hints: Vec<String> = if dictionary.enabled {
@@ -417,7 +435,7 @@ fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool)
                     None
                 } else {
                     Some(format!(
-                        "{} may be pronounced like {}; when that name or term is spoken, spell it as {}.",
+                        "{} 的读音或常见识别形式可能是 {}；标准拼写为 {}。",
                         word,
                         aliases.join(" / "),
                         word
@@ -431,18 +449,25 @@ fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool)
     };
 
     if !pronunciation_hints.is_empty() {
-        prompt.push_str(" Vocabulary spelling and pronunciation hints: ");
+        prompt.push_str(" 词汇与人名提示：");
         prompt.push_str(&pronunciation_hints.join(" "));
+    }
+
+    if let Some(context) = previous_context.and_then(|value| tail_context(value, 600)) {
+        prompt.push_str(
+            " 上一段转写上下文 / previous transcript context（仅用于保持连续性，不要重复输出）：",
+        );
+        prompt.push_str(&context);
     }
 
     if strict_script {
         prompt.push_str(
-            " Output must contain only Simplified Chinese characters, Latin letters, digits, whitespace, and ordinary punctuation. Never output Korean Hangul, Japanese kana, Cyrillic, Arabic, Hebrew, Greek, Devanagari, Thai, or other writing systems.",
+            " 输出文字仅使用简体中文汉字、Latin letters、数字、空格和常规标点；不要输出韩文、日文假名、Cyrillic、Arabic、Hebrew、Greek、Devanagari、Thai 或其他书写系统。",
         );
     }
 
-    // Keep the request comfortably below model prompt limits even with a large dictionary.
-    prompt.chars().take(4000).collect()
+    // Leave headroom for the service's model-specific prompt limit.
+    prompt.chars().take(2400).collect()
 }
 
 fn contains_unexpected_script(text: &str) -> bool {
@@ -470,6 +495,7 @@ fn transcribe_samples_via_api_once(
     api: &crate::config::AsrApiConfig,
     dictionary: &UserDictionary,
     strict_script: bool,
+    previous_context: Option<&str>,
 ) -> Result<String, String> {
     if samples.is_empty() {
         return Ok(String::new());
@@ -499,7 +525,7 @@ fn transcribe_samples_via_api_once(
             .text("languages[]", "en")
             .text(
                 "prompt",
-                build_gpt_transcribe_prompt(dictionary, strict_script),
+                build_gpt_transcribe_prompt(dictionary, strict_script, previous_context),
             );
 
         if dictionary.enabled {
@@ -545,18 +571,21 @@ fn transcribe_samples_via_api_once(
         .ok_or_else(|| "ASR API response did not contain text".to_string())
 }
 
-fn transcribe_samples_via_api(
+fn transcribe_samples_via_api_with_context(
     samples: &[f32],
     api: &crate::config::AsrApiConfig,
     dictionary: &UserDictionary,
+    previous_context: Option<&str>,
 ) -> Result<String, String> {
-    let text = transcribe_samples_via_api_once(samples, api, dictionary, false)?;
+    let text =
+        transcribe_samples_via_api_once(samples, api, dictionary, false, previous_context)?;
 
     if is_gpt_transcribe_model(&api.model) && contains_unexpected_script(&text) {
         warn!(
             "[Transcribe] gpt-transcribe returned an unexpected script; retrying with a strict zh/en script constraint"
         );
-        let retry = transcribe_samples_via_api_once(samples, api, dictionary, true)?;
+        let retry =
+            transcribe_samples_via_api_once(samples, api, dictionary, true, previous_context)?;
         if contains_unexpected_script(&retry) {
             return Err(
                 "ASR returned text outside the configured Chinese/English scripts after retry"
@@ -567,6 +596,14 @@ fn transcribe_samples_via_api(
     }
 
     Ok(text)
+}
+
+fn transcribe_samples_via_api(
+    samples: &[f32],
+    api: &crate::config::AsrApiConfig,
+    dictionary: &UserDictionary,
+) -> Result<String, String> {
+    transcribe_samples_via_api_with_context(samples, api, dictionary, None)
 }
 
 fn postprocess_api_text(
@@ -738,8 +775,18 @@ pub fn transcribe_samples_internal(
         )
     };
     if api_config.enabled {
+        let previous_context = app_handle
+            .and_then(|handle| handle.try_state::<crate::AppState>())
+            .and_then(|state| state.preview_text.lock().ok().map(|text| text.clone()))
+            .and_then(|text| tail_context(&text, 600));
+
         let transcribe_start = std::time::Instant::now();
-        let text = transcribe_samples_via_api(samples, &api_config, &api_dictionary)?;
+        let text = transcribe_samples_via_api_with_context(
+            samples,
+            &api_config,
+            &api_dictionary,
+            previous_context.as_deref(),
+        )?;
         let transcribe_ms = transcribe_start.elapsed().as_millis() as u64;
 
         return Ok(TranscribeResultInternal {
@@ -1036,8 +1083,14 @@ pub async fn transcribe_audio_streaming(
             chunk_index += 1;
             let api = api_config.clone();
             let dictionary_for_request = api_dictionary.clone();
+            let previous_context = tail_context(&all_text, 600);
             let text = tokio::task::spawn_blocking(move || {
-                transcribe_samples_via_api(&chunk_samples, &api, &dictionary_for_request)
+                transcribe_samples_via_api_with_context(
+                    &chunk_samples,
+                    &api,
+                    &dictionary_for_request,
+                    previous_context.as_deref(),
+                )
             })
             .await
             .map_err(|e| format!("ASR API worker failed: {}", e))??;
