@@ -21,14 +21,10 @@ import { useRecorder } from './hooks/useRecorder';
 import MemoryErrorDialog from './components/MemoryErrorDialog';
 import PermissionRestartDialog from './components/PermissionRestartDialog';
 import {
-  recordPerformance,
   initPerformanceCache,
   initLlmPerformanceCache,
   reloadLlmCacheFromBackend,
-  estimateTranscribeTime,
   estimateLlmTime,
-  logOverallPerformance,
-  getAllStats,
 } from './services/performance';
 import { typeTextSafe, type InputOutcome } from './services/keyboard';
 import { showFloatPanel, hideFloatPanel } from './services/floatPanel';
@@ -1207,28 +1203,9 @@ function App() {
 
       stepStart = recordTime('语音识别', stepStart);
 
-      const transcribeTime = (Date.now() - stepStart) / 1000;
-
-      // 收集 ASR 性能数据（用于综合日志）
-      const asrStats = getAllStats();
-      const asrKey = `${fullModelId}_${device}`;
-      const asrEntry = asrStats[asrKey];
-      const asrEstimate = estimateTranscribeTime(fullModelId, device, audioDuration);
-
-      // ASR 性能数据
-      const performanceData = {
-        asrModelId: fullModelId,
-        asrDevice: device,
-        asrEstimatedTime: asrEstimate.estimatedTime,
-        asrActualTime: transcribeTime,
-        asrSamples: asrEntry?.samples || 0,
-        asrAvgRtf: asrEntry?.avgRtf || asrEstimate.avgRtf,
-      };
-
-      // 记录性能数据（更新缓存）
-      if (audioDuration > 0 && transcribeTime > 0) {
-        recordPerformance(fullModelId, device, audioDuration, transcribeTime);
-      }
+      // ASR performance is recorded by the backend recognition worker with the
+      // real audio/transcription duration. Do not record a second frontend sample
+      // here: at this point we only fetch already-produced preview text.
 
       if (!recognizedText || recognizedText.trim() === '') {
         log.info('No text recognized');
@@ -1403,16 +1380,6 @@ function App() {
       } else {
         log.debug('LLM not processed, using original text');
       }
-
-      // 打印综合性能对比日志
-      logOverallPerformance({
-        ...performanceData,
-        llmModelId: llmPerformanceData.modelId,
-        llmEstimatedTime: llmPerformanceData.estimatedTime,
-        llmActualTime: llmPerformanceData.actualTime,
-        llmSamples: llmPerformanceData.samples,
-        llmAvgTimePerChar: llmPerformanceData.avgTimePerChar,
-      });
 
       // Step 4: Hide pill panel (only if LLM succeeded or was not enabled)
       // 如果 LLM 失败或文本过长，药丸会显示错误状态等待用户确认，这里不隐藏
