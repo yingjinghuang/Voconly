@@ -24,7 +24,6 @@ import {
   initPerformanceCache,
   initLlmPerformanceCache,
   reloadLlmCacheFromBackend,
-  estimateLlmTime,
 } from './services/performance';
 import { typeTextSafe, type InputOutcome } from './services/keyboard';
 import { showFloatPanel, hideFloatPanel } from './services/floatPanel';
@@ -1237,7 +1236,6 @@ function App() {
       // Step 3: Check if LLM is enabled for this scene and process text
       log.debug(`Checking LLM profile for scene: ${scene.id}`);
       stepStart = Date.now();
-      const llmStartTime = Date.now();
       // llmProfile 已在上面预先获取
       // 使用带进度版本的命令，进度事件会在 FloatPanelApp 中监听
       let llmResult = { processed: false, text: recognizedText };
@@ -1347,35 +1345,13 @@ function App() {
           log.info('LLM not configured for this scene, skipping');
         }
       }
-      let llmPerformanceData: {
-        modelId?: string;
-        estimatedTime?: number;
-        actualTime?: number;
-        samples?: number;
-        avgTimePerChar?: number;
-      } = {};
-
       if (llmResult.processed) {
-        const llmActualTime = (Date.now() - llmStartTime) / 1000;
         log.debug(`LLM processed text length: ${llmResult.text.length} chars`);
         recognizedText = llmResult.text;
         stepStart = recordTime('LLM 后处理', stepStart);
 
-        // 收集 LLM 性能数据
-        if (llmModelId) {
-          const textLen = recognizedText.length;
-          const llmEstimate = estimateLlmTime(llmModelId, textLen);
-
-          llmPerformanceData = {
-            modelId: llmModelId,
-            estimatedTime: llmEstimate.estimatedTime,
-            actualTime: llmActualTime,
-            samples: llmEstimate.samples,  // 使用预估返回的 samples
-            avgTimePerChar: llmEstimate.avgTimeMs / 1000,  // 转换为秒
-          };
-        }
-
-        // LLM 处理完成后，重新加载前端缓存以获取最新的性能数据
+        // Backend records the real LLM timing. Refresh the frontend estimate cache
+        // without maintaining a second, duplicate local performance object here.
         reloadLlmCacheFromBackend().catch((e) => log.error(`Failed to reload LLM cache: ${e}`));
       } else {
         log.debug('LLM not processed, using original text');
