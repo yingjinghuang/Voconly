@@ -256,16 +256,10 @@ export default function ModelConfigPanel({
     // 模型存在，保存配置
     const { baseId, quant } = parseModelId(modelId);
     const newConfig: GlobalModelConfig = {
+      ...globalModelConfig,
       asrModel: {
         modelId: baseId,
         quantization: quant,
-      },
-      llm: {
-        providerId: globalModelConfig?.llm?.providerId || '',
-        model: globalModelConfig?.llm?.model || '',
-        maxTokens: globalModelConfig?.llm?.maxTokens || 1024,
-        temperature: globalModelConfig?.llm?.temperature || 0.3,
-        enabled: globalModelConfig?.llm?.enabled, // 保留 enabled 状态
       },
     };
 
