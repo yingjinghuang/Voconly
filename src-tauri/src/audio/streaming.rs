@@ -24,7 +24,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use transcribe_cpp::StreamText;
 
 use crate::audio::StreamCmd;
@@ -172,9 +172,10 @@ pub fn run_stream_worker(
                     match stream.finalize() {
                         Ok(_) => {
                             let text = stream.text();
-                            info!("[StreamingWorker] Finalized, emitting final text: {}", text.display());
-                            // 发送最终文本事件到前端
-                            //emit_streaming_text(&app_handle, &text, true);
+                            info!("[StreamingWorker] Finalized, final text chars={}", text.display().chars().count());
+                            // Emit the finalized text as well. The last tentative
+                            // update can differ from stream.text() after finalize().
+                            emit_streaming_text(&app_handle, &text, true);
                             let _ = reply.send(Some(text.display()));
                         }
                         Err(_) => {
@@ -245,6 +246,15 @@ pub fn emit_streaming_text(app_handle: &AppHandle, text: &StreamText, is_final: 
         display_text.len(), text.committed.len(), text.tentative.len(), is_final
     );
 
+    // Keep a backend checkpoint of the latest complete streaming text.
+    // The main workflow reads preview_text after recording stops, so a finalize
+    // error must not erase text that the user already saw in the live preview.
+    if let Some(state) = app_handle.try_state::<crate::AppState>() {
+        if let Ok(mut preview) = state.preview_text.lock() {
+            *preview = display_text.clone();
+        }
+    }
+
     let event = StreamingTextEvent {
         display_text: display_text.clone(),
         delta: text.tentative.clone(),
@@ -274,9 +284,14 @@ pub fn emit_streaming_text(app_handle: &AppHandle, text: &StreamText, is_final: 
 pub fn emit_streaming_error(app_handle: &AppHandle, error: &str) {
     error!("[StreamingWorker] 发送错误事件: {}", error);
 
+    let saved_text = app_handle
+        .try_state::<crate::AppState>()
+        .and_then(|state| state.preview_text.lock().ok().map(|text| text.clone()))
+        .unwrap_or_default();
+
     let event = StreamingErrorEvent {
         error: error.to_string(),
-        saved_text: String::new(),
+        saved_text,
     };
 
     // 全局广播错误事件（主窗口和浮窗都能收到）
