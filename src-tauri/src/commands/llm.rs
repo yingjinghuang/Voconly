@@ -54,6 +54,23 @@ fn get_preset_prompt(presets: Option<&UserPromptPresets>, preset_name: &str) -> 
     result.unwrap_or_default().to_string()
 }
 
+fn apply_voice_typing_language_guard(prompt: String, prompt_type: &str) -> String {
+    let effective_type = if prompt_type.is_empty() {
+        "lightPolish"
+    } else {
+        prompt_type
+    };
+
+    if !matches!(effective_type, "lightPolish" | "professionalPolish") {
+        return prompt;
+    }
+
+    format!(
+        "{}\n\n[Voice typing language preservation]\n- Preserve Chinese-English code-switching. Do not translate English names, project names, model names, software names, acronyms, or technical terms into Chinese, and do not translate Chinese into English unless the source itself does so.\n- Preserve canonical Latin spelling for proper nouns and user-dictionary terms.\n- Never introduce Korean Hangul, Japanese kana, Cyrillic, Arabic, or any other third-language writing system that is not present in the source text.\n- When uncertain, prefer the source wording over creative rewriting.",
+        prompt
+    )
+}
+
 /// 从全局配置构建 LlmConfig 的辅助函数
 /// 返回 (LlmConfig, ProviderMeta, LlmProviderInstance) 或错误信息
 fn build_llm_config_from_global(
@@ -438,6 +455,8 @@ async fn process_text_with_shared_config(
         }
     };
 
+    let user_prompt = apply_voice_typing_language_guard(user_prompt, &prompt_type);
+
     info!("[LLM] User prompt type: {}", if custom_prompt.is_some() { "custom" } else { &prompt_type });
     debug!(
         "[LLM] User prompt template length: {} chars",
@@ -665,6 +684,8 @@ pub async fn llm_process_text_for_scene_with_progress(
             user_prompt
         }
     };
+
+    let user_prompt = apply_voice_typing_language_guard(user_prompt, &prompt_type);
 
     info!("[LLM] User prompt type: {}", if custom_prompt.is_some() { "custom" } else { &prompt_type });
     debug!(
