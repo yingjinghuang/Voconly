@@ -47,6 +47,22 @@ enum RealtimeApiCmd {
     Cancel,
 }
 
+/// A committed Realtime turn whose boundary is already fixed in the worker
+/// command queue. Recognition threads may wait on this ticket without touching
+/// the live audio router.
+pub struct RealtimeCommit {
+    rx: mpsc::Receiver<Result<String, String>>,
+    timeout: Duration,
+}
+
+impl RealtimeCommit {
+    pub fn wait(self) -> Result<String, String> {
+        self.rx
+            .recv_timeout(self.timeout + Duration::from_secs(5))
+            .map_err(|_| "Realtime ASR turn timed out".to_string())?
+    }
+}
+
 /// Thread-safe handle used by the existing recognition queue.
 pub struct RealtimeApiRouter {
     tx: tokio_mpsc::UnboundedSender<RealtimeApiCmd>,
@@ -66,23 +82,15 @@ impl RealtimeApiRouter {
 
     /// Enqueue the turn boundary immediately and return a receiver that a
     /// recognition worker can wait on without blocking audio capture.
-    pub fn commit_async(
-        &self,
-    ) -> Result<mpsc::Receiver<Result<String, String>>, String> {
+    pub fn commit_async(&self) -> Result<RealtimeCommit, String> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.tx
             .send(RealtimeApiCmd::Commit { reply: reply_tx })
             .map_err(|_| "Realtime ASR session is not available".to_string())?;
-        Ok(reply_rx)
-    }
-
-    pub fn wait_for_commit(
-        &self,
-        reply_rx: mpsc::Receiver<Result<String, String>>,
-    ) -> Result<String, String> {
-        reply_rx
-            .recv_timeout(self.timeout + Duration::from_secs(5))
-            .map_err(|_| "Realtime ASR turn timed out".to_string())?
+        Ok(RealtimeCommit {
+            rx: reply_rx,
+            timeout: self.timeout,
+        })
     }
 
     pub fn cancel(&self) {
