@@ -578,12 +578,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_official_openai_api_uses_realtime() {
+    fn only_official_gpt_transcribe_uses_realtime() {
         let mut api = AsrApiConfig::default();
         api.enabled = true;
         api.api_key = Some("test".into());
         assert!(supports_realtime_api(&api));
 
+        api.model = "gpt-live-transcribe".into();
+        assert!(!supports_realtime_api(&api));
+
+        api.model = "gpt-transcribe".into();
         api.base_url = "https://example.com/v1".into();
         assert!(!supports_realtime_api(&api));
     }
@@ -594,5 +598,23 @@ mod tests {
         let output = resample_to_pcm24(&input).unwrap();
         assert!(!output.is_empty());
         assert_eq!(output.len() % 2, 0);
+    }
+
+    #[test]
+    fn streaming_resampling_matches_one_shot_resampling() {
+        let input: Vec<f32> = (0..4097)
+            .map(|index| ((index as f32) * 0.013).sin() * 0.4)
+            .collect();
+
+        let expected = resample_to_pcm24(&input).unwrap();
+
+        let mut encoder = TurnPcmEncoder::new().unwrap();
+        let mut streamed = Vec::new();
+        for chunk in input.chunks(137) {
+            streamed.extend_from_slice(&encoder.push(chunk).unwrap());
+        }
+        streamed.extend_from_slice(&encoder.finish().unwrap());
+
+        assert_eq!(streamed, expected);
     }
 }
