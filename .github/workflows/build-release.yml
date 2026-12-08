@@ -19,6 +19,11 @@ on:
           - 'all'       # 构建所有平台
           - 'windows'   # 仅构建 Windows
           - 'macos'     # 仅构建 macOS
+  push:
+    branches:
+      - main
+    paths:
+      - 'RELEASE_VERSION'
 
 # 添加权限配置，允许创建 release
 permissions:
@@ -75,10 +80,13 @@ jobs:
         run: pnpm install
 
       - name: Update version
-        if: ${{ github.event_name == 'workflow_dispatch' }}
         shell: pwsh
         run: |
-          $version = "${{ github.event.inputs.version }}"
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $version = "${{ github.event.inputs.version }}"
+          } else {
+            $version = (Get-Content "RELEASE_VERSION" -Raw).Trim()
+          }
           $cargoPath = "src-tauri/Cargo.toml"
           # 读取文件内容
           $lines = Get-Content $cargoPath
@@ -182,10 +190,13 @@ jobs:
         run: pnpm install
 
       - name: Update version
-        if: ${{ github.event_name == 'workflow_dispatch' }}
         shell: pwsh
         run: |
-          $version = "${{ github.event.inputs.version }}"
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $version = "${{ github.event.inputs.version }}"
+          } else {
+            $version = (Get-Content "RELEASE_VERSION" -Raw).Trim()
+          }
           $cargoPath = "src-tauri/Cargo.toml"
           # 读取文件内容
           $lines = Get-Content $cargoPath
@@ -256,10 +267,11 @@ jobs:
         id: version
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "VERSION=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+            VERSION="${{ github.event.inputs.version }}"
           else
-            echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+            VERSION="$(tr -d '[:space:]' < RELEASE_VERSION)"
           fi
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
 
       - name: Get current date
         id: date
@@ -318,7 +330,7 @@ jobs:
           # 检查是否有 Windows 构建
           if [ -d "windows-artifacts" ] && [ "$(ls -A windows-artifacts/*.exe 2>/dev/null)" ]; then
             WINDOWS_FILE=$(ls windows-artifacts/*.exe | head -n1 | xargs basename)
-            PLATFORMS+="\"windows-x86_64\":{\"url\":\"https://github.com/xinkyle/Voconly/releases/download/v$VERSION/$WINDOWS_FILE\",\"signature\":\"$WINDOWS_SIG\"}"
+            PLATFORMS+="\"windows-x86_64\":{\"url\":\"https://github.com/yingjinghuang/Voconly/releases/download/v$VERSION/$WINDOWS_FILE\",\"signature\":\"$WINDOWS_SIG\"}"
             echo "✅ Windows 构建已就绪: $WINDOWS_FILE"
           else
             echo "ℹ️  Windows 构建被跳过"
@@ -332,7 +344,7 @@ jobs:
           # 检查是否有 macOS 构建
           if [ -d "macos-artifacts" ] && [ -f "macos-artifacts/macos/Voconly.app.tar.gz" ]; then
             MACOS_UPDATE_FILE="Voconly_${VERSION}_aarch64.app.tar.gz"
-            PLATFORMS+="\"darwin-aarch64\":{\"url\":\"https://github.com/xinkyle/Voconly/releases/download/v$VERSION/$MACOS_UPDATE_FILE\",\"signature\":\"$MACOS_SIG\"}"
+            PLATFORMS+="\"darwin-aarch64\":{\"url\":\"https://github.com/yingjinghuang/Voconly/releases/download/v$VERSION/$MACOS_UPDATE_FILE\",\"signature\":\"$MACOS_SIG\"}"
             echo "✅ macOS 构建已就绪: $MACOS_UPDATE_FILE"
           else
             echo "ℹ️  macOS 构建被跳过"
