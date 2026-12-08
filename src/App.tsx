@@ -1236,7 +1236,7 @@ function App() {
         return;
       }
 
-      log.info(`Recognized text: ${recognizedText}`);
+      log.debug(`Recognized text length: ${recognizedText.length} chars`);
 
       // ASR 完成，如果有 LLM 配置且未双击跳过，发送更新事件通知 FloatPanel
       // 此时 text_len 已确定，可重新精确预估 LLM 时间
@@ -1309,7 +1309,7 @@ function App() {
             }
           }
 
-          log.debug(`[LLM] Final prompt: ${finalPrompt}`);
+          log.debug(`[LLM] Final prompt length: ${finalPrompt?.length || 0} chars`);
 
           const response = await processTextForSceneWithProgress(scene.id, recognizedText, finalPrompt);
           if (response.success) {
@@ -1380,7 +1380,7 @@ function App() {
 
       if (llmResult.processed) {
         const llmActualTime = (Date.now() - llmStartTime) / 1000;
-        log.debug(`LLM processed text: ${llmResult.text}`);
+        log.debug(`LLM processed text length: ${llmResult.text.length} chars`);
         recognizedText = llmResult.text;
         stepStart = recordTime('LLM 后处理', stepStart);
 
