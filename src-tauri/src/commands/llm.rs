@@ -70,6 +70,20 @@ fn apply_voice_typing_language_guard(prompt: String, prompt_type: &str) -> Strin
         prompt
     )
 }
+fn voice_typing_temperature(configured: f32, prompt_type: &str) -> f32 {
+    let effective_type = if prompt_type.is_empty() {
+        "lightPolish"
+    } else {
+        prompt_type
+    };
+
+    match effective_type {
+        "lightPolish" => configured.min(0.2),
+        "professionalPolish" => configured.min(0.3),
+        _ => configured,
+    }
+}
+
 
 /// 从全局配置构建 LlmConfig 的辅助函数
 /// 返回 (LlmConfig, ProviderMeta, LlmProviderInstance) 或错误信息
@@ -480,7 +494,7 @@ async fn process_text_with_shared_config(
         },
         system_prompt: user_prompt.clone(),
         max_tokens: llm_config.max_tokens,
-        temperature: llm_config.temperature,
+        temperature: voice_typing_temperature(llm_config.temperature, &prompt_type),
     };
 
     info!(
@@ -709,7 +723,7 @@ pub async fn llm_process_text_for_scene_with_progress(
         },
         system_prompt: user_prompt.clone(),
         max_tokens: llm_config.max_tokens,
-        temperature: llm_config.temperature,
+        temperature: voice_typing_temperature(llm_config.temperature, &prompt_type),
     };
 
     info!(
