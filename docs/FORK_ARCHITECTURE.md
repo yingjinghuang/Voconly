@@ -99,7 +99,17 @@ The provider:
 
 Codex authentication is independent of the API key used by API ASR.
 
-## 6. Release model
+## 6. Validation and regression gates
+
+Changes to the maintained fork should be validated before merge. Pull requests touching the frontend, Rust backend, or patched ASR dependencies run:
+
+- the TypeScript/Vite production build;
+- Rust `cargo check --locked`;
+- focused dictionary and API-ASR regression tests.
+
+ASR changes should exercise every routing path that calls the shared transcription helpers, including realtime segmented microphone input and chunked file transcription.
+
+## 7. Release model
 
 Canonical branch: `main`.
 
