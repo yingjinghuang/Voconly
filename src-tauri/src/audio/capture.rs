@@ -30,9 +30,14 @@ const MAX_RECV_TIMEOUT_MS: u64 = 5000;
 /// Set to 10s to give a 5-second window (10-15s) to find a pause before hard threshold
 const SOFT_THRESHOLD_SECS: f64 = 10.0;
 
-/// Hard threshold: force segment if exceeded, regardless of VAD state
-/// This is the last resort - should rarely trigger if soft threshold works correctly
+/// Batch/HTTP hard threshold: keep chunks short enough for responsive fallback.
 const HARD_THRESHOLD_SECS: f64 = 15.0;
+
+/// Realtime already streams audio while speech is in progress, so a 15-second
+/// forced cut only harms sentence continuity. Keep a much larger safety boundary
+/// for unusually long speech without a detectable pause.
+const REALTIME_SOFT_THRESHOLD_SECS: f64 = 30.0;
+const REALTIME_HARD_THRESHOLD_SECS: f64 = 60.0;
 
 // ============================================================================
 // Partial/Final 实时转录常量
@@ -979,14 +984,27 @@ fn run_consumer(
                         }
 
                         let segment_duration = get_duration_secs(&segment_buffer);
+                        let realtime_turn_active = realtime_api_router.is_some();
+                        let soft_threshold_secs = if realtime_turn_active {
+                            REALTIME_SOFT_THRESHOLD_SECS
+                        } else {
+                            SOFT_THRESHOLD_SECS
+                        };
+                        let hard_threshold_secs = if realtime_turn_active {
+                            REALTIME_HARD_THRESHOLD_SECS
+                        } else {
+                            HARD_THRESHOLD_SECS
+                        };
+
                         log::debug!("[Streaming] Voice detected, added {} samples, segment_buffer now {} samples ({:.2}s)",
                             added_len, segment_buffer.len(), segment_duration);
 
-                        // 【软阈值】超过30秒后，调整VAD更敏感（更容易触发分段）
-                        if segment_duration >= SOFT_THRESHOLD_SECS && !soft_threshold_active {
+                        // Batch fallback looks aggressively for a pause after 10s.
+                        // Realtime can preserve sentence continuity much longer.
+                        if segment_duration >= soft_threshold_secs && !soft_threshold_active {
                             soft_threshold_active = true;
                             log::info!("[Streaming] Soft threshold activated ({:.2}s >= {:.2}s), adjusting VAD sensitivity",
-                                segment_duration, SOFT_THRESHOLD_SECS);
+                                segment_duration, soft_threshold_secs);
 
                             // 动态调整VAD敏感度
                             if let Some(vad_arc) = &vad {
@@ -997,9 +1015,9 @@ fn run_consumer(
 
                         // 【硬阈值】超过阈值后，强制分段（不停止录音）
                         // 这防止用户一直说话不停顿导致音频过长影响ASR识别
-                        if segment_duration >= HARD_THRESHOLD_SECS {
+                        if segment_duration >= hard_threshold_secs {
                             log::info!("[Streaming] Hard threshold triggered ({:.2}s >= {:.2}s), forcing segment emit",
-                                segment_duration, HARD_THRESHOLD_SECS);
+                                segment_duration, hard_threshold_secs);
 
                             // ===== Partial/Final: 触发 Final 识别 =====
                             // 硬阈值分段时，发送 Final 识别结果
