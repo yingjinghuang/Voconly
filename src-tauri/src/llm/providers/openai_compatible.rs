@@ -248,14 +248,14 @@ impl LlmProvider for OpenAiCompatibleProvider {
         // 用户内容包装（帮助模型区分指令和待处理内容）
         let user_content = format!("<content>\n{}\n</content>", text);
 
-        // 详细日志：显示最终发送给LLM的完整内容
-        log::info!("═══════════════════════════════════════════════════════════════");
-        log::info!("[{}] 最终发送给LLM的提示词:", self.meta.label);
-        log::info!("───────────────────────────────────────────────────────────────");
-        log::info!("[System Prompt]:\n{}", system_prompt);
-        log::info!("───────────────────────────────────────────────────────────────");
-        log::info!("[User Content]:\n{}", user_content);
-        log::info!("═══════════════════════════════════════════════════════════════");
+        // Voice dictation can contain sensitive text. Never persist the full
+        // prompt or transcript to application logs; lengths are enough for diagnostics.
+        log::debug!(
+            "[{}] LLM request prepared: system_prompt_chars={}, user_content_chars={}",
+            self.meta.label,
+            system_prompt.chars().count(),
+            user_content.chars().count()
+        );
 
         // 动态计算 max_tokens
         // 对于在线 Provider（非 Ollama）：max_tokens = 输入字符数 * 5
