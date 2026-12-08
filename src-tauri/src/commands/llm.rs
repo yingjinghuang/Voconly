@@ -440,10 +440,10 @@ async fn process_text_with_shared_config(
 
     info!("[LLM] User prompt type: {}", if custom_prompt.is_some() { "custom" } else { &prompt_type });
     info!(
-        "[LLM] User prompt template (with placeholder): {}",
-        user_prompt
+        "[LLM] Prompt prepared: {} chars; recognized speech: {} chars",
+        user_prompt.chars().count(),
+        text.chars().count()
     );
-    info!("[LLM] Input text (recognized speech): {}", text);
 
     // 构建 LlmConfig
     let llm_config = crate::llm::LlmConfig {
@@ -668,8 +668,8 @@ pub async fn llm_process_text_for_scene_with_progress(
 
     info!("[LLM] User prompt type: {}", if custom_prompt.is_some() { "custom" } else { &prompt_type });
     info!(
-        "[LLM] User prompt template (with placeholder): {}",
-        user_prompt
+        "[LLM] Prompt prepared: {} chars",
+        user_prompt.chars().count()
     );
 
     // 构建 LlmConfig
