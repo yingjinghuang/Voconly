@@ -31,6 +31,7 @@ const SOFT_THRESHOLD_SECS: f64 = 10.0;
 const HARD_THRESHOLD_SECS: f64 = 15.0;
 const API_SOFT_THRESHOLD_SECS: f64 = 20.0;
 const API_HARD_THRESHOLD_SECS: f64 = 30.0;
+const API_MIN_FINAL_SEGMENT_SECS: f64 = 4.0;
 const API_ROLLING_CONTEXT_CHARS: usize = 300;
 
 // ============================================================================
@@ -570,6 +571,7 @@ fn run_consumer(
     let mut soft_threshold_active = false;
     let mut current_soft_threshold_secs = SOFT_THRESHOLD_SECS;
     let mut current_hard_threshold_secs = HARD_THRESHOLD_SECS;
+    let mut api_asr_mode = false;
     let mut rolling_asr_context = String::new();
 
     // 全量录音 buffer（共享 Arc，供 Worker 提取分段）
@@ -922,43 +924,56 @@ fn run_consumer(
                             // VAD 状态保持 true，继续累积新的语音帧
                         }
                     } else if in_speech_segment {
-                        // Transition from speech to silence - segment boundary detected
+                        // Transition from speech to silence - segment boundary detected.
                         in_speech_segment = false;
+                        let segment_duration = get_duration_secs(&segment_buffer);
                         log::info!("[Streaming] Speech ended (is_voice=false, in_speech_segment -> false), segment_buffer has {} samples ({:.2}s)",
-                            segment_buffer.len(), get_duration_secs(&segment_buffer));
+                            segment_buffer.len(), segment_duration);
 
-                        // ===== Partial/Final: Final 识别触发 =====
-                        if speech_started && !segment_buffer.is_empty() {
-                            // 递增版本号
-                            recognition_version += 1;
-                            let task = RecognitionTask {
-                                session_id: recognition_session_id,
-                                samples: segment_buffer.clone(),
-                                kind: RecognitionKind::Final,
-                                segment_index: partial_segment_index,
-                                version: recognition_version,
-                                start_ms: samples_to_ms(speech_start_sample),
-                                end_ms: samples_to_ms(total_samples_processed),
-                            };
+                        // API-first mode keeps very short utterances buffered across
+                        // natural pauses. This gives gpt-transcribe enough acoustic
+                        // and semantic context without losing short commands: Stop
+                        // still flushes any buffered audio immediately.
+                        let defer_short_api_segment = api_asr_mode
+                            && speech_started
+                            && !segment_buffer.is_empty()
+                            && segment_duration < API_MIN_FINAL_SEGMENT_SECS;
 
-                            // 放入队列
-                            pending_queue.push(task);
-                            log::info!("[Partial/Final] Queued final recognition, index={}, version={}, buffer_len={}",
-                                partial_segment_index, recognition_version, segment_buffer.len());
+                        if defer_short_api_segment {
+                            log::info!(
+                                "[Streaming] Deferring short API segment ({:.2}s < {:.2}s) until more speech or Stop",
+                                segment_duration,
+                                API_MIN_FINAL_SEGMENT_SECS
+                            );
+                        } else {
+                            // ===== Partial/Final: Final 识别触发 =====
+                            if speech_started && !segment_buffer.is_empty() {
+                                recognition_version += 1;
+                                let task = RecognitionTask {
+                                    session_id: recognition_session_id,
+                                    samples: segment_buffer.clone(),
+                                    kind: RecognitionKind::Final,
+                                    segment_index: partial_segment_index,
+                                    version: recognition_version,
+                                    start_ms: samples_to_ms(speech_start_sample),
+                                    end_ms: samples_to_ms(total_samples_processed),
+                                };
 
-                            // 索引递增，准备下一个片段
-                            partial_segment_index += 1;
-                            speech_started = false;
-                        }
+                                pending_queue.push(task);
+                                log::info!("[Partial/Final] Queued final recognition, index={}, version={}, buffer_len={}",
+                                    partial_segment_index, recognition_version, segment_buffer.len());
 
-                        // 清理 buffer（已通过 Final 识别处理）
-                        if !segment_buffer.is_empty() {
-                            full_recording.lock().unwrap().clear();
-                            segment_buffer.clear();
-                            processed_samples.clear();
+                                partial_segment_index += 1;
+                                speech_started = false;
+                            }
 
-                            // 重置软阈值状态和VAD敏感度
-                            reset_vad_sensitivity(&mut soft_threshold_active, &vad, "Segment sent");
+                            // Clear only after a segment has actually been sent.
+                            if !segment_buffer.is_empty() {
+                                full_recording.lock().unwrap().clear();
+                                segment_buffer.clear();
+                                processed_samples.clear();
+                                reset_vad_sensitivity(&mut soft_threshold_active, &vad, "Segment sent");
+                            }
                         }
                     }
                 }  // end of else if streaming_mode && recording
@@ -1088,6 +1103,7 @@ fn run_consumer(
                     rolling_asr_context.clear();
                     current_soft_threshold_secs = SOFT_THRESHOLD_SECS;
                     current_hard_threshold_secs = HARD_THRESHOLD_SECS;
+                    api_asr_mode = false;
                     stop_flag.store(false, Ordering::Relaxed);
                     processed_samples.clear();
                     recording = true;
@@ -1147,6 +1163,7 @@ fn run_consumer(
                         .unwrap_or(false);
 
                     if api_asr_enabled {
+                        api_asr_mode = true;
                         current_soft_threshold_secs = API_SOFT_THRESHOLD_SECS;
                         current_hard_threshold_secs = API_HARD_THRESHOLD_SECS;
                         use_streaming_channel = false;
