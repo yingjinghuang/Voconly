@@ -173,8 +173,9 @@ pub fn run_stream_worker(
                         Ok(_) => {
                             let text = stream.text();
                             info!("[StreamingWorker] Finalized, emitting final text: {}", text.display());
-                            // 发送最终文本事件到前端
-                            //emit_streaming_text(&app_handle, &text, true);
+                            // Emit the finalized text as well. The last tentative
+                            // update can differ from stream.text() after finalize().
+                            emit_streaming_text(&app_handle, &text, true);
                             let _ = reply.send(Some(text.display()));
                         }
                         Err(_) => {
