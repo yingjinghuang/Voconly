@@ -1023,12 +1023,16 @@ pub async fn transcribe_audio_streaming(
     const CHUNK_DURATION_SECS: f32 = 30.0;
 
     // 文件转写和麦克风使用相同的 ASR provider 选择。
-    let api_config = {
+    let (api_config, api_dictionary, api_output_script) = {
         let config = services
             .config
             .lock()
             .map_err(|e| format!("Failed to lock config: {}", e))?;
-        config.asr_api.clone()
+        (
+            config.asr_api.clone(),
+            config.user_dictionary.clone(),
+            config.output_script.clone(),
+        )
     };
     if api_config.enabled {
         while let Some(chunk_samples) = decoder
@@ -1037,8 +1041,9 @@ pub async fn transcribe_audio_streaming(
         {
             chunk_index += 1;
             let api = api_config.clone();
+            let dictionary = api_dictionary.clone();
             let text = tokio::task::spawn_blocking(move || {
-                transcribe_samples_via_api(&chunk_samples, &api)
+                transcribe_samples_via_api(&chunk_samples, &api, &dictionary)
             })
             .await
             .map_err(|e| format!("ASR API worker failed: {}", e))??;
@@ -1055,15 +1060,8 @@ pub async fn transcribe_audio_streaming(
             }));
         }
 
-        let (dictionary, output_script) = {
-            let config = services
-                .config
-                .lock()
-                .map_err(|e| format!("Failed to lock config: {}", e))?;
-            (config.user_dictionary.clone(), config.output_script.clone())
-        };
         return Ok(TranscribeResponse {
-            text: postprocess_api_text(all_text, &dictionary, &output_script),
+            text: postprocess_api_text(all_text, &api_dictionary, &api_output_script),
             language: None,
             segments: Vec::new(),
         });
