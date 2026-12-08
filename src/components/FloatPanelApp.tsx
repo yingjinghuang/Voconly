@@ -1167,7 +1167,7 @@ export default function FloatPanelApp() {
     // Partial 识别结果事件（实时显示）
     unlistenPromises.push(
       listen<StreamingPartialEvent>('streaming-partial-update', (event) => {
-        log.debug(`[Streaming] Partial update: index=${event.payload.segmentIndex}, version=${event.payload.version}, text="${event.payload.text}"`);
+        log.debug(`[Streaming] Partial update: index=${event.payload.segmentIndex}, version=${event.payload.version}, chars=${event.payload.text.length}`);
 
         // 【关键修复】如果当前状态不是 recording，忽略旧会话的事件
         if (statusRef.current !== 'recording') {
@@ -1248,7 +1248,7 @@ export default function FloatPanelApp() {
     // Final 识别结果事件（替代同 index 的 Partial）
     unlistenPromises.push(
       listen<StreamingFinalEvent>('streaming-final-update', (event) => {
-        log.debug(`[Streaming] Final update: index=${event.payload.segmentIndex}, version=${event.payload.version}, text="${event.payload.text}"`);
+        log.debug(`[Streaming] Final update: index=${event.payload.segmentIndex}, version=${event.payload.version}, chars=${event.payload.text.length}`);
 
         // 【关键修复】如果当前状态不是 recording，忽略旧会话的事件
         if (statusRef.current !== 'recording') {
