@@ -999,8 +999,8 @@ fn run_consumer(
                         end_ms: recognition.end_ms,
                     };
                     let _ = app_handle.emit_to("float-panel", "streaming-partial-update", &event);
-                    log::debug!("[Partial/Final] Partial result: index={}, version={}, text={}",
-                        recognition.segment_index, recognition.version, recognition.text);
+                    log::debug!("[Partial/Final] Partial result: index={}, version={}, chars={}",
+                        recognition.segment_index, recognition.version, recognition.text.chars().count());
                 }
                 RecognitionKind::Final => {
                     // 发送 Final 事件
@@ -1012,8 +1012,8 @@ fn run_consumer(
                         end_ms: recognition.end_ms,
                     };
                     let _ = app_handle.emit_to("float-panel", "streaming-final-update", &event);
-                    log::debug!("[Partial/Final] Final result: index={}, version={}, text={}",
-                        recognition.segment_index, recognition.version, recognition.text);
+                    log::debug!("[Partial/Final] Final result: index={}, version={}, chars={}",
+                        recognition.segment_index, recognition.version, recognition.text.chars().count());
 
                     // 【新增】追加到后端 preview_text
                     if !recognition.text.is_empty() {
@@ -1373,7 +1373,7 @@ fn run_consumer(
                                                         preview.push(' ');
                                                     }
                                                     preview.push_str(&recognition.text);
-                                                    log::info!("[Stop] Appended to preview_text: {}", recognition.text);
+                                                    log::info!("[Stop] Appended to preview_text, chars={}", recognition.text.chars().count());
                                                 }
                                             }
                                             let _ = app_handle.emit("transcription-result", TranscriptionText {
