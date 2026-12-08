@@ -128,26 +128,6 @@ fn extract_punctuation(word: &str) -> (String, String, String) {
     (prefix, core, suffix)
 }
 
-/// 保留原始单词的大小写模式
-fn preserve_case(original: &str, replacement: &str) -> String {
-    if original.chars().all(|c| c.is_uppercase()) {
-        replacement.to_uppercase()
-    } else if original
-        .chars()
-        .next()
-        .map(|c| c.is_uppercase())
-        .unwrap_or(false)
-    {
-        let mut chars: Vec<char> = replacement.chars().collect();
-        if let Some(first) = chars.first_mut() {
-            *first = first.to_uppercase().next().unwrap_or(*first);
-        }
-        chars.into_iter().collect()
-    } else {
-        replacement.to_lowercase()
-    }
-}
-
 /// 词典匹配器
 pub struct DictionaryMatcher {
     entries: Vec<DictionaryEntry>,
@@ -273,9 +253,9 @@ impl DictionaryMatcher {
 
                 // 尝试匹配
                 if let Some(replacement) = self.find_best_match(&ngram) {
-                    // 保留第一个单词的大小写
-                    let preserved = preserve_case(words[i], &replacement);
-                    result.push(preserved);
+                    // User dictionary spelling is canonical. Preserve exactly what
+                    // the user configured (e.g. OpenAI, ChatGPT, Jano).
+                    result.push(replacement);
                     i += n;
                     matched = true;
                     break;
@@ -288,8 +268,7 @@ impl DictionaryMatcher {
 
                 if !core.is_empty() {
                     if let Some(replacement) = self.find_best_match(&core) {
-                        let preserved = preserve_case(&core, &replacement);
-                        result.push(format!("{}{}{}", prefix, preserved, suffix));
+                        result.push(format!("{}{}{}", prefix, replacement, suffix));
                         i += 1;
                         matched = true;
                     }
@@ -347,6 +326,8 @@ mod tests {
         // Test N-gram matching
         assert_eq!(matcher.apply("use Chat G P T"), "use ChatGPT");
         assert_eq!(matcher.apply("Open AI API"), "OpenAI API");
+        assert_eq!(matcher.apply("open ai api"), "OpenAI api");
+        assert_eq!(matcher.apply("chat g p t"), "ChatGPT");
     }
 
     #[test]

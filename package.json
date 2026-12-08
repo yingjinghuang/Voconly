@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "test:unit": "node --experimental-strip-types --test src/services/fileAiWorkflow.test.mjs src/services/fileExport.test.mjs src/services/textDelivery.test.mjs src/utils/panelDrag.test.mjs src/utils/promptPresets.test.mjs",
     "preview": "vite preview",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "tauri": "tauri"
