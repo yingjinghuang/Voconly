@@ -16,7 +16,9 @@ mod vad;
 
 pub use capture::AudioCapture;
 pub use decoder::{get_audio_info, decode_audio_file, AudioInfo, DecoderError};
-pub use realtime_api::{start_realtime_api_worker, supports_realtime_api, RealtimeApiRouter};
+pub use realtime_api::{
+    start_realtime_api_worker, supports_realtime_api, RealtimeApiRouter, RealtimeCommit,
+};
 pub use silero::SileroVad;
 pub use stream_router::{StreamCmd, StreamRouter};
 pub use streaming::{
