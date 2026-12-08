@@ -107,7 +107,7 @@ fn default_global_llm_config() -> GlobalLlmConfig {
         provider_id: String::new(),
         model: String::new(),
         max_tokens: 1024,
-        temperature: 0.2,
+        temperature: 0.7,
         enabled: None, // 默认 None 表示使用默认行为（启用）
     }
 }
@@ -117,7 +117,7 @@ fn default_max_tokens() -> u32 {
 }
 
 fn default_temperature() -> f32 {
-    0.2
+    0.7
 }
 
 fn default_enabled() -> Option<bool> {
@@ -789,21 +789,11 @@ pub fn load_config() -> Result<LoadConfigResult, String> {
     // 数据迁移：补全全局 LLM 配置（从 llm_providers 中选择第一个启用的）
     let migrated_llm_config = migrate_global_llm_config(&mut config);
 
-    // The historical 0.7 default is too stochastic for faithful voice-typing
-    // correction. There is currently no UI temperature control, so 0.7 can be
-    // treated as the legacy default and migrated to a deterministic 0.2.
-    let migrated_llm_temperature = migrate_voice_typing_temperature(&mut config);
-
     // 数据迁移：添加新场景（optimizePrompt）
     let migrated_scenes = migrate_add_optimize_prompt_scene(&mut config);
 
     // 如果发生了迁移，保存配置文件
-    if migrated_model_refs
-        || migrated_prompt_types
-        || migrated_llm_config
-        || migrated_llm_temperature
-        || migrated_scenes
-    {
+    if migrated_model_refs || migrated_prompt_types || migrated_llm_config || migrated_scenes {
         log::info!("[Config] Migration occurred, saving updated config");
         let config_content = serde_json::to_string_pretty(&config)
             .map_err(|e| format!("Failed to serialize config: {}", e))?;
@@ -978,19 +968,6 @@ fn migrate_global_llm_config(config: &mut AppConfig) -> bool {
     migrated
 }
 
-fn migrate_voice_typing_temperature(config: &mut AppConfig) -> bool {
-    let temperature = &mut config.global_model_config.llm.temperature;
-    if (*temperature - 0.7).abs() < f32::EPSILON {
-        *temperature = 0.2;
-        log::info!(
-            "[Config] Migrated legacy LLM temperature from 0.7 to 0.2 for deterministic voice polishing"
-        );
-        true
-    } else {
-        false
-    }
-}
-
 /// 添加新场景：优化提示词
 ///
 /// 检查配置中是否已有 prompt_type 为 "optimizePrompt" 的场景，
@@ -1159,7 +1136,7 @@ mod global_model_config_tests {
                 provider_id: "ollama".to_string(),
                 model: "qwen2.5:7b".to_string(),
                 max_tokens: 2048,
-                temperature: 0.2,
+                temperature: 0.7,
                 enabled: Some(true),
             },
         };
@@ -1177,7 +1154,7 @@ mod global_model_config_tests {
         assert_eq!(deserialized.llm.provider_id, "ollama");
         assert_eq!(deserialized.llm.model, "qwen2.5:7b");
         assert_eq!(deserialized.llm.max_tokens, 2048);
-        assert_eq!(deserialized.llm.temperature, 0.2);
+        assert_eq!(deserialized.llm.temperature, 0.7);
     }
 
     #[test]
