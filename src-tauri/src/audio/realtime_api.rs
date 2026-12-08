@@ -113,11 +113,7 @@ pub fn supports_realtime_api(api: &AsrApiConfig) -> bool {
     let official_openai = base == "https://api.openai.com/v1"
         || base == "https://api.openai.com";
 
-    official_openai
-        && matches!(
-            api.model.trim().to_ascii_lowercase().as_str(),
-            "gpt-transcribe" | "gpt-live-transcribe"
-        )
+    official_openai && api.model.trim().eq_ignore_ascii_case("gpt-transcribe")
 }
 
 struct TurnPcmEncoder {
@@ -399,18 +395,12 @@ async fn connect_and_configure(
     let prompt = crate::commands::transcribe::build_gpt_transcribe_prompt(dictionary, true);
     let keywords = crate::commands::transcribe::gpt_transcribe_keywords(dictionary);
 
-    let mut transcription = json!({
+    let transcription = json!({
         "model": api.model.trim(),
         "prompt": prompt,
         "keywords": keywords,
         "languages": ["zh-cn", "en"]
     });
-
-    // Delay is a gpt-live-transcribe control. gpt-transcribe intentionally omits
-    // it and begins after each explicit VAD commit.
-    if api.model.trim().eq_ignore_ascii_case("gpt-live-transcribe") {
-        transcription["delay"] = json!("medium");
-    }
 
     let update = json!({
         "type": "session.update",
