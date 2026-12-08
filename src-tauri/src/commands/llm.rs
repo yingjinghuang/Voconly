@@ -2,7 +2,9 @@
 //! 提供 LLM 相关的 Tauri 命令
 
 use crate::commands::performance::LlmPerformanceState;
-use crate::commands::transcribe::{contains_chinese, to_traditional_chinese};
+use crate::commands::transcribe::{
+    contains_chinese, contains_unexpected_script, to_traditional_chinese,
+};
 use crate::config::AppServices;
 use crate::llm::{
     empty_to_none, get_provider_meta_list, migrate_prompt, LlmConfig, LlmProfile, LlmProgressEvent,
@@ -97,6 +99,33 @@ fn voice_typing_timeout_secs(prompt_type: &str) -> u64 {
         "optimizePrompt" => 90,
         "meetingSecretary" => 120,
         _ => 90,
+    }
+}
+
+fn should_guard_voice_output(prompt_type: &str) -> bool {
+    let effective_type = if prompt_type.is_empty() {
+        "lightPolish"
+    } else {
+        prompt_type
+    };
+    matches!(effective_type, "lightPolish" | "professionalPolish")
+}
+
+fn enforce_voice_output_scripts(
+    source_text: &str,
+    prompt_type: &str,
+    response: &mut LlmResponse,
+) {
+    if response.success
+        && should_guard_voice_output(prompt_type)
+        && contains_unexpected_script(&response.text)
+    {
+        log::warn!(
+            "[LLM] Rejected polished voice output because it introduced an unexpected writing system"
+        );
+        response.success = false;
+        response.text = source_text.to_string();
+        response.error = Some("UNEXPECTED_SCRIPT".to_string());
     }
 }
 
@@ -547,9 +576,15 @@ async fn process_text_with_shared_config(
     let text_len = text.chars().count() as u32;  // 使用字符数，而非字节长度
     let model_id = llm_config.provider.model.clone();
 
-    let result = tokio::time::timeout(timeout, llm_service.process_text(&text))
+    let mut result = tokio::time::timeout(timeout, llm_service.process_text(&text))
         .await
         .map_err(|_| format!("LLM 请求超时（{}秒）", timeout_secs))?;
+
+    if is_voice_scene {
+        if let Ok(ref mut response) = result {
+            enforce_voice_output_scripts(&text, &prompt_type, response);
+        }
+    }
 
     // 记录性能数据（使用毫秒）
     let elapsed_ms = start_time.elapsed().as_millis() as f64;
@@ -818,6 +853,10 @@ pub async fn llm_process_text_for_scene_with_progress(
     )
     .await
     .map_err(|_| format!("LLM 请求超时（{}秒）", timeout_secs))?;
+
+    if let Ok(ref mut response) = result {
+        enforce_voice_output_scripts(&text, &prompt_type, response);
+    }
 
     // 记录性能数据（使用毫秒）
     let elapsed_ms = start_time.elapsed().as_millis() as f64;
