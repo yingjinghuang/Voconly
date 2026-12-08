@@ -1409,7 +1409,7 @@ function App() {
         });
         setHistory(prev => [newRecord, ...prev]);
         reportTextDelivery(result);
-        log.debug(`Saved to history: ${JSON.stringify(newRecord)}`);
+        log.debug(`Saved history record id=${newRecord.id}, chars=${newRecord.content.length}`);
 
         // 通知首页刷新统计数据
         window.dispatchEvent(new CustomEvent('history-updated'));
@@ -1468,7 +1468,7 @@ function App() {
       stepStart = recordTime('历史记录保存', stepStart);
       setHistory(prev => [newRecord, ...prev]);
       reportTextDelivery(deliveryResult);
-      log.debug(`Saved to history: ${JSON.stringify(newRecord)}`);
+      log.debug(`Saved history record id=${newRecord.id}, chars=${newRecord.content.length}`);
 
       // 通知首页刷新统计数据
       window.dispatchEvent(new CustomEvent('history-updated'));
