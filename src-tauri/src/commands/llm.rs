@@ -84,6 +84,22 @@ fn voice_typing_temperature(configured: f32, prompt_type: &str) -> f32 {
     }
 }
 
+fn voice_typing_timeout_secs(prompt_type: &str) -> u64 {
+    let effective_type = if prompt_type.is_empty() {
+        "lightPolish"
+    } else {
+        prompt_type
+    };
+
+    match effective_type {
+        "lightPolish" => 45,
+        "professionalPolish" | "translate" => 60,
+        "optimizePrompt" => 90,
+        "meetingSecretary" => 120,
+        _ => 90,
+    }
+}
+
 
 /// 从全局配置构建 LlmConfig 的辅助函数
 /// 返回 (LlmConfig, ProviderMeta, LlmProviderInstance) 或错误信息
@@ -325,6 +341,8 @@ async fn process_text_with_shared_config(
         text.chars().count()
     );
 
+    let is_voice_scene = scene_id.is_some();
+
     // 获取全局 LLM 配置 + 场景提示词
     let (llm_config, prompt_type, custom_prompt, provider_id) = {
         let config = services.config.lock().unwrap();
@@ -469,7 +487,11 @@ async fn process_text_with_shared_config(
         }
     };
 
-    let user_prompt = apply_voice_typing_language_guard(user_prompt, &prompt_type);
+    let user_prompt = if is_voice_scene {
+        apply_voice_typing_language_guard(user_prompt, &prompt_type)
+    } else {
+        user_prompt
+    };
 
     info!("[LLM] User prompt type: {}", if custom_prompt.is_some() { "custom" } else { &prompt_type });
     debug!(
@@ -490,11 +512,19 @@ async fn process_text_with_shared_config(
             base_url: provider_instance.base_url.clone(),
             api_key: provider_instance.api_key.clone(),
             model: llm_config.model.clone(),
-            timeout_secs: 3600, // 60分钟，大文本处理需要足够时间
+            timeout_secs: if is_voice_scene {
+                voice_typing_timeout_secs(&prompt_type)
+            } else {
+                3600
+            },
         },
         system_prompt: user_prompt.clone(),
         max_tokens: llm_config.max_tokens,
-        temperature: voice_typing_temperature(llm_config.temperature, &prompt_type),
+        temperature: if is_voice_scene {
+            voice_typing_temperature(llm_config.temperature, &prompt_type)
+        } else {
+            llm_config.temperature
+        },
     };
 
     info!(
@@ -719,7 +749,7 @@ pub async fn llm_process_text_for_scene_with_progress(
             base_url: provider_instance.base_url.clone(),
             api_key: provider_instance.api_key.clone(),
             model: llm_config.model.clone(),
-            timeout_secs: 3600, // 60分钟，大文本处理需要足够时间
+            timeout_secs: voice_typing_timeout_secs(&prompt_type),
         },
         system_prompt: user_prompt.clone(),
         max_tokens: llm_config.max_tokens,
