@@ -397,7 +397,11 @@ fn safe_asr_hint(value: &str) -> Option<String> {
     }
 }
 
-fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool) -> String {
+fn build_gpt_transcribe_prompt(
+    dictionary: &UserDictionary,
+    previous_context: Option<&str>,
+    strict_script: bool,
+) -> String {
     let mut prompt = String::from(
         "Personal voice typing. The speaker uses Mandarin Chinese and English, often code-switching. Transcribe Mandarin in Simplified Chinese and preserve English words, names, acronyms, and technical terms in Latin spelling. Do not translate between Chinese and English.",
     );
@@ -435,6 +439,16 @@ fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool)
         prompt.push_str(&pronunciation_hints.join(" "));
     }
 
+    if let Some(context) = previous_context
+        .map(str::trim)
+        .filter(|context| !context.is_empty())
+    {
+        prompt.push_str(
+            " Previous finalized transcript context (use only to disambiguate the current audio; do not repeat it): ",
+        );
+        prompt.push_str(context);
+    }
+
     if strict_script {
         prompt.push_str(
             " Output must contain only Simplified Chinese characters, Latin letters, digits, whitespace, and ordinary punctuation. Never output Korean Hangul, Japanese kana, Cyrillic, Arabic, Hebrew, Greek, Devanagari, Thai, or other writing systems.",
@@ -469,6 +483,7 @@ fn transcribe_samples_via_api_once(
     samples: &[f32],
     api: &crate::config::AsrApiConfig,
     dictionary: &UserDictionary,
+    previous_context: Option<&str>,
     strict_script: bool,
 ) -> Result<String, String> {
     if samples.is_empty() {
@@ -499,7 +514,7 @@ fn transcribe_samples_via_api_once(
             .text("languages[]", "en")
             .text(
                 "prompt",
-                build_gpt_transcribe_prompt(dictionary, strict_script),
+                build_gpt_transcribe_prompt(dictionary, previous_context, strict_script),
             );
 
         if dictionary.enabled {
@@ -549,14 +564,17 @@ fn transcribe_samples_via_api(
     samples: &[f32],
     api: &crate::config::AsrApiConfig,
     dictionary: &UserDictionary,
+    previous_context: Option<&str>,
 ) -> Result<String, String> {
-    let text = transcribe_samples_via_api_once(samples, api, dictionary, false)?;
+    let text =
+        transcribe_samples_via_api_once(samples, api, dictionary, previous_context, false)?;
 
     if is_gpt_transcribe_model(&api.model) && contains_unexpected_script(&text) {
         warn!(
             "[Transcribe] gpt-transcribe returned an unexpected script; retrying with a strict zh/en script constraint"
         );
-        let retry = transcribe_samples_via_api_once(samples, api, dictionary, true)?;
+        let retry =
+            transcribe_samples_via_api_once(samples, api, dictionary, previous_context, true)?;
         if contains_unexpected_script(&retry) {
             return Err(
                 "ASR returned text outside the configured Chinese/English scripts after retry"
@@ -618,7 +636,7 @@ pub async fn transcribe_audio(
         let api = api_config.clone();
         let dictionary_for_request = api_dictionary.clone();
         let text = tokio::task::spawn_blocking(move || {
-            transcribe_samples_via_api(&samples, &api, &dictionary_for_request)
+            transcribe_samples_via_api(&samples, &api, &dictionary_for_request, None)
         })
         .await
         .map_err(|e| format!("ASR API worker failed: {}", e))??;
@@ -721,6 +739,16 @@ pub fn transcribe_samples_internal(
     scene_id: &str,
     app_handle: Option<&AppHandle>,
 ) -> Result<TranscribeResultInternal, String> {
+    transcribe_samples_internal_with_context(services, samples, scene_id, app_handle, None)
+}
+
+pub fn transcribe_samples_internal_with_context(
+    services: &AppServices,
+    samples: &[f32],
+    scene_id: &str,
+    app_handle: Option<&AppHandle>,
+    previous_context: Option<&str>,
+) -> Result<TranscribeResultInternal, String> {
     let total_start = std::time::Instant::now();
     let audio_duration_ms = (samples.len() / 16) as u64; // 16kHz
 
@@ -739,7 +767,12 @@ pub fn transcribe_samples_internal(
     };
     if api_config.enabled {
         let transcribe_start = std::time::Instant::now();
-        let text = transcribe_samples_via_api(samples, &api_config, &api_dictionary)?;
+        let text = transcribe_samples_via_api(
+            samples,
+            &api_config,
+            &api_dictionary,
+            previous_context,
+        )?;
         let transcribe_ms = transcribe_start.elapsed().as_millis() as u64;
 
         return Ok(TranscribeResultInternal {
@@ -1032,7 +1065,7 @@ pub async fn transcribe_audio_streaming(
             chunk_index += 1;
             let api = api_config.clone();
             let text = tokio::task::spawn_blocking(move || {
-                transcribe_samples_via_api(&chunk_samples, &api)
+                transcribe_samples_via_api(&chunk_samples, &api, &UserDictionary::default(), None)
             })
             .await
             .map_err(|e| format!("ASR API worker failed: {}", e))??;
