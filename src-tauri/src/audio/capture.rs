@@ -11,7 +11,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use super::stream_router::{StreamCmd, StreamRouter};
 use super::streaming::{run_stream_worker, StreamingTextEvent};
 use super::{
-    start_realtime_api_worker, supports_realtime_api, RealtimeApiRouter, SensitivityLevel,
+    start_realtime_api_worker, supports_realtime_api, RealtimeApiRouter, RealtimeCommit,
+    SensitivityLevel,
     SileroVad, SmoothedVad, VadFrame, VoiceActivityDetector, WHISPER_SAMPLE_RATE,
 };
 use crate::backends::probe_gguf_capabilities;
@@ -101,6 +102,9 @@ enum RecognitionKind {
 struct RecognitionTask {
     /// Recording session generation. Results from older generations are ignored.
     session_id: u64,
+    /// Realtime turn already committed at the VAD boundary. None means use the
+    /// standard HTTP/local transcription path.
+    realtime_commit: Option<RealtimeCommit>,
     /// 音频样本
     samples: Vec<f32>,
     /// 任务类型
@@ -636,18 +640,37 @@ fn run_consumer(
         }
     }
 
+    fn commit_realtime_turn(
+        router: &Option<Arc<RealtimeApiRouter>>,
+    ) -> Option<RealtimeCommit> {
+        let Some(router) = router.as_ref() else {
+            return None;
+        };
+
+        match router.commit_async() {
+            Ok(commit) => Some(commit),
+            Err(error) => {
+                log::warn!(
+                    "[RealtimeASR] Failed to enqueue VAD turn commit; using HTTP fallback: {}",
+                    error
+                );
+                None
+            }
+        }
+    }
+
     /// 生成并行识别任务（用于 Partial/Final 实时转录）
     fn spawn_recognition_task(
         tx: &mpsc::Sender<RecognitionResult>,
         task: RecognitionTask,
         app_handle: &AppHandle,
         scene_id: &str,
-        realtime_api_router: Option<Arc<RealtimeApiRouter>>,
     ) {
         let tx = tx.clone();
         let app_handle = app_handle.clone();
         let scene_id = scene_id.to_string();
         let session_id = task.session_id;
+        let realtime_commit = task.realtime_commit;
         let segment_index = task.segment_index;
         let version = task.version;
         let kind = task.kind;
@@ -680,9 +703,9 @@ fn run_consumer(
                 };
 
                 let realtime_result = if kind == RecognitionKind::Final {
-                    realtime_api_router.as_ref().map(|router| {
+                    realtime_commit.map(|commit| {
                         let realtime_start = std::time::Instant::now();
-                        router.transcribe(&samples).and_then(|raw_text| {
+                        commit.wait().and_then(|raw_text| {
                             if crate::commands::transcribe::contains_unexpected_script(&raw_text) {
                                 return Err(
                                     "Realtime ASR returned text outside the configured Chinese/English scripts"
@@ -895,6 +918,19 @@ fn run_consumer(
                         // 这确保了 onset 触发时的 prefill 缓冲被包含在 segment 中
                         let start_idx = processed_samples.len() - added_len;
                         let new_samples = &processed_samples[start_idx..];
+
+                        // Stream speech audio while the user is still talking.
+                        // append() only queues work; network I/O stays off the
+                        // realtime audio capture thread.
+                        if let Some(router) = realtime_api_router.as_ref() {
+                            if let Err(error) = router.append(new_samples) {
+                                log::warn!(
+                                    "[RealtimeASR] Failed to queue live audio; Final will use HTTP fallback: {}",
+                                    error
+                                );
+                            }
+                        }
+
                         segment_buffer.extend_from_slice(new_samples);
 
                         // 累积音频到全量录音 buffer（供 Worker 提取分段）
@@ -925,6 +961,7 @@ fn run_consumer(
                             recognition_version += 1;
                             let task = RecognitionTask {
                                 session_id: recognition_session_id,
+                                realtime_commit: None,
                                 samples: segment_buffer.clone(),
                                 kind: RecognitionKind::Partial,
                                 segment_index: partial_segment_index,
@@ -970,6 +1007,7 @@ fn run_consumer(
                                 recognition_version += 1;
                                 let task = RecognitionTask {
                                     session_id: recognition_session_id,
+                                    realtime_commit: commit_realtime_turn(&realtime_api_router),
                                     samples: segment_buffer.clone(),
                                     kind: RecognitionKind::Final,
                                     segment_index: partial_segment_index,
@@ -1014,6 +1052,7 @@ fn run_consumer(
                             recognition_version += 1;
                             let task = RecognitionTask {
                                 session_id: recognition_session_id,
+                                realtime_commit: commit_realtime_turn(&realtime_api_router),
                                 samples: segment_buffer.clone(),
                                 kind: RecognitionKind::Final,
                                 segment_index: partial_segment_index,
@@ -1141,7 +1180,6 @@ fn run_consumer(
                     task,
                     &app_handle,
                     &current_scene_id,
-                    realtime_api_router.clone(),
                 );
                 active_recognition_threads += 1;
                 log::debug!("[Queue] Started task from queue, active_threads={}, queue_size={}",
@@ -1424,6 +1462,7 @@ fn run_consumer(
                             recognition_version += 1;
                             let task = RecognitionTask {
                                 session_id: recognition_session_id,
+                                realtime_commit: commit_realtime_turn(&realtime_api_router),
                                 samples: segment_buffer.clone(),
                                 kind: RecognitionKind::Final,
                                 segment_index: partial_segment_index,
@@ -1455,7 +1494,6 @@ fn run_consumer(
                                         task,
                                         &app_handle,
                                         &current_scene_id,
-                                        realtime_api_router.clone(),
                                     );
                                     active_recognition_threads += 1;
                                     log::info!("[Stop] Started queued task, active_threads={}", active_recognition_threads);
