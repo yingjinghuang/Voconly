@@ -1050,12 +1050,16 @@ pub async fn transcribe_audio_streaming(
     const CHUNK_DURATION_SECS: f32 = 30.0;
 
     // 文件转写和麦克风使用相同的 ASR provider 选择。
-    let api_config = {
+    let (api_config, api_dictionary, api_output_script) = {
         let config = services
             .config
             .lock()
             .map_err(|e| format!("Failed to lock config: {}", e))?;
-        config.asr_api.clone()
+        (
+            config.asr_api.clone(),
+            config.user_dictionary.clone(),
+            config.output_script.clone(),
+        )
     };
     if api_config.enabled {
         while let Some(chunk_samples) = decoder
@@ -1064,12 +1068,30 @@ pub async fn transcribe_audio_streaming(
         {
             chunk_index += 1;
             let api = api_config.clone();
-            let text = tokio::task::spawn_blocking(move || {
-                transcribe_samples_via_api(&chunk_samples, &api, &UserDictionary::default(), None)
+            let dictionary = api_dictionary.clone();
+            let previous_context: Option<String> = if all_text.is_empty() {
+                None
+            } else {
+                let total = all_text.chars().count();
+                Some(if total <= 300 {
+                    all_text.clone()
+                } else {
+                    all_text.chars().skip(total - 300).collect()
+                })
+            };
+
+            let raw_text = tokio::task::spawn_blocking(move || {
+                transcribe_samples_via_api(
+                    &chunk_samples,
+                    &api,
+                    &dictionary,
+                    previous_context.as_deref(),
+                )
             })
             .await
             .map_err(|e| format!("ASR API worker failed: {}", e))??;
 
+            let text = postprocess_api_text(raw_text, &api_dictionary, &api_output_script);
             if !all_text.is_empty() && !text.is_empty() {
                 all_text.push(' ');
             }
@@ -1082,15 +1104,8 @@ pub async fn transcribe_audio_streaming(
             }));
         }
 
-        let (dictionary, output_script) = {
-            let config = services
-                .config
-                .lock()
-                .map_err(|e| format!("Failed to lock config: {}", e))?;
-            (config.user_dictionary.clone(), config.output_script.clone())
-        };
         return Ok(TranscribeResponse {
-            text: postprocess_api_text(all_text, &dictionary, &output_script),
+            text: all_text,
             language: None,
             segments: Vec::new(),
         });
