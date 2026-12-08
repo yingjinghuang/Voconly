@@ -1236,7 +1236,7 @@ function App() {
         return;
       }
 
-      log.info(`Recognized text: ${recognizedText}`);
+      log.info(`Recognized text ready: ${recognizedText.length} chars`);
 
       // ASR 完成，如果有 LLM 配置且未双击跳过，发送更新事件通知 FloatPanel
       // 此时 text_len 已确定，可重新精确预估 LLM 时间
