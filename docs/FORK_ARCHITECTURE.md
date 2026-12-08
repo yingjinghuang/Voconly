@@ -134,3 +134,22 @@ Do not blindly reset `main` to upstream. Upstream changes should be reviewed aga
 - Upstream updater/signing configuration must not overwrite the fork's manual release channel.
 
 Prefer a review branch for upstream synchronization, resolve conflicts explicitly, test, then merge into `main`.
+
+
+## API-first voice transcription policy
+
+This fork is optimized primarily for remote `gpt-transcribe` voice typing. Local ASR remains available as a fallback, but new accuracy and workflow work should prioritize the API path unless a local regression affects API routing.
+
+For microphone input, the API path uses bounded VAD turns rather than native local streaming:
+
+1. VAD collects speech and keeps very short (<4s) utterances buffered across natural pauses.
+2. API turns may grow to 20-30s before sensitivity/hard segmentation forces a boundary.
+3. Finalized transcript text only (never partial hypotheses) is carried forward as a short rolling context.
+4. `gpt-transcribe` receives Chinese + English language hints, dictionary keywords, pronunciation aliases, and rolling context.
+5. Unexpected third-script output triggers one stricter retry.
+6. Exact context echoes at the next segment boundary are removed conservatively.
+7. User-dictionary canonicalization and optional LLM polishing run after ASR.
+
+Uploaded/long audio stays on file transcription with `gpt-transcribe`; 30-second chunks also receive the user dictionary and rolling context.
+
+Realtime `gpt-live-transcribe` is intentionally not the default for this fork: the primary goal is transcription accuracy rather than caption-level latency, and `gpt-transcribe` is the high-accuracy model for bounded turns. Realtime can be added later as an optional low-latency mode if needed.
