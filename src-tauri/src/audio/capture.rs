@@ -1199,25 +1199,50 @@ fn run_consumer(
                     }
 
                     // API ASR has provider priority over any previously selected local model.
-                    // Without this guard, a downloaded local model that supports native streaming
-                    // could start StreamRouter and silently bypass the API setting.
-                    let api_asr_enabled = app_handle
+                    // Snapshot the API + dictionary once per recording so a persistent Realtime
+                    // session can carry context across all VAD-finalized turns.
+                    let api_session_config = app_handle
                         .try_state::<crate::config::AppServices>()
                         .and_then(|services| {
-                            services
-                                .config
-                                .lock()
-                                .ok()
-                                .map(|config| config.asr_api.enabled)
-                        })
+                            services.config.lock().ok().map(|config| {
+                                (config.asr_api.clone(), config.user_dictionary.clone())
+                            })
+                        });
+                    let api_asr_enabled = api_session_config
+                        .as_ref()
+                        .map(|(api, _)| api.enabled)
                         .unwrap_or(false);
+
+                    // Dispose any stale router from a previous session. If an old
+                    // recognition task still owns it, its Arc keeps that worker alive
+                    // just long enough to finish; session-id guards discard the result.
+                    if let Some(router) = realtime_api_router.take() {
+                        router.cancel();
+                    }
+                    if realtime_api_worker_handle.take().is_some() {
+                        log::debug!("[RealtimeASR] Detached previous worker handle");
+                    }
 
                     if api_asr_enabled {
                         use_streaming_channel = false;
                         stream_router = None;
-                        log::info!(
-                            "[Capture] API ASR enabled; skipping local streaming capability detection"
-                        );
+
+                        if let Some((api, dictionary)) = api_session_config {
+                            if supports_realtime_api(&api) {
+                                let (router, worker) =
+                                    start_realtime_api_worker(api.clone(), dictionary);
+                                realtime_api_router = Some(router);
+                                realtime_api_worker_handle = Some(worker);
+                                log::info!(
+                                    "[RealtimeASR] API microphone session will use persistent Realtime transport with model {}",
+                                    api.model
+                                );
+                            } else {
+                                log::info!(
+                                    "[Capture] API ASR enabled but Realtime transport is unavailable; using HTTP transcription"
+                                );
+                            }
+                        }
                     } else if let Some(services) =
                         app_handle.try_state::<crate::config::AppServices>()
                     {
