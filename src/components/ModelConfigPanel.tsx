@@ -253,19 +253,20 @@ export default function ModelConfigPanel({
       return;
     }
 
-    // 模型存在，保存配置
+    // 模型存在，保存配置。以磁盘上的最新 global config 为基底，
+    // 避免局部 state 为 null/过期时覆盖 LLM 设置。
     const { baseId, quant } = parseModelId(modelId);
-    const newConfig: GlobalModelConfig = {
-      ...globalModelConfig,
-      asrModel: {
-        modelId: baseId,
-        quantization: quant,
-      },
-    };
 
     // Save config
     try {
       const config = await loadConfig();
+      const newConfig: GlobalModelConfig = {
+        ...config.globalModelConfig,
+        asrModel: {
+          modelId: baseId,
+          quantization: quant,
+        },
+      };
       await saveConfig({
         ...config,
         globalModelConfig: newConfig,
