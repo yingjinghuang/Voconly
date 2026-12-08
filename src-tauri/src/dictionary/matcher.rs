@@ -235,7 +235,27 @@ impl DictionaryMatcher {
 
     /// 对文本应用词典修正
     pub fn apply(&self, text: &str) -> String {
-        let words: Vec<&str> = text.split_whitespace().collect();
+        // First apply exact non-ASCII aliases as literal replacements. This is
+        // especially useful for names whose intended spelling is Latin but whose
+        // ASR fallback may be phonetic Chinese, e.g. Jano (亚诺).
+        let mut normalized = text.to_string();
+        for entry in &self.entries {
+            for alias in &entry.aliases {
+                let alias = alias.trim();
+                if alias.is_empty() || alias.eq_ignore_ascii_case(&entry.word) {
+                    continue;
+                }
+
+                // Restrict substring replacement to aliases containing non-ASCII
+                // characters. ASCII aliases continue through the fuzzy token
+                // matcher below to avoid replacing inside unrelated English words.
+                if alias.chars().any(|c| !c.is_ascii()) {
+                    normalized = normalized.replace(alias, &entry.word);
+                }
+            }
+        }
+
+        let words: Vec<&str> = normalized.split_whitespace().collect();
         let mut result = Vec::new();
         let mut i = 0;
 
@@ -365,6 +385,18 @@ mod tests {
         let matcher = DictionaryMatcher::new(&entries, 0.5);
         let result = matcher.apply("你号");
         assert_eq!(result, "你好");
+    }
+
+    #[test]
+    fn test_non_ascii_alias_literal_replacement() {
+        let entries = vec![DictionaryEntry {
+            word: "Jano".to_string(),
+            aliases: vec!["亚诺".to_string(), "雅诺".to_string()],
+        }];
+        let matcher = DictionaryMatcher::new(&entries, 0.13);
+
+        assert_eq!(matcher.apply("我老板叫亚诺"), "我老板叫Jano");
+        assert_eq!(matcher.apply("刚才和雅诺聊了项目"), "刚才和Jano聊了项目");
     }
 
     #[test]

@@ -57,14 +57,58 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // 空依赖数组，只在组件挂载时执行一次
 
-  // 解析文本为词条数组，只按换行和逗号分隔（空格保留在词内）
-  const parseWordsText = (text: string): { word: string }[] => {
-    return text
-      .split(/[\n,]+/)  // 只按换行和逗号分隔
-      .map(word => word.trim())
-      .filter(word => word.length > 0)
-      .map(word => ({ word }));
+  // Parse one entry per line. Aliases/pronunciations can be written as:
+  // Jano (亚诺, ya-no)
+  // Claude Code
+  // Commas inside parentheses belong to aliases; commas outside parentheses
+  // remain supported as a legacy separator.
+  const parseWordsText = (text: string): { word: string; aliases?: string[] }[] => {
+    const chunks: string[] = [];
+    let current = '';
+    let depth = 0;
+
+    for (const ch of text) {
+      if (ch === '(' || ch === '（') depth += 1;
+      if (ch === ')' || ch === '）') depth = Math.max(0, depth - 1);
+
+      if ((ch === '\n' || ch === ',') && depth === 0) {
+        const trimmed = current.trim();
+        if (trimmed) chunks.push(trimmed);
+        current = '';
+      } else {
+        current += ch;
+      }
+    }
+
+    const tail = current.trim();
+    if (tail) chunks.push(tail);
+
+    return chunks
+      .map((chunk) => {
+        const match = chunk.match(/^(.+?)\s*[（(]([^()（）]+)[）)]\s*$/);
+        if (!match) {
+          return { word: chunk.trim() };
+        }
+
+        const word = match[1].trim();
+        const aliases = match[2]
+          .split(/[,，/|]+/)
+          .map(alias => alias.trim())
+          .filter(Boolean);
+
+        return aliases.length > 0 ? { word, aliases } : { word };
+      })
+      .filter(entry => entry.word.length > 0);
   };
+
+  const formatEntriesText = (entries: { word: string; aliases?: string[] }[]): string =>
+    entries
+      .map(entry =>
+        entry.aliases && entry.aliases.length > 0
+          ? `${entry.word} (${entry.aliases.join(', ')})`
+          : entry.word
+      )
+      .join('\n');
 
   // 保存词典配置
   const saveDictionary = useCallback(async (newEnabled: boolean, newWordsText: string) => {
@@ -73,17 +117,20 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
 
       // 静默去重（忽略大小写）
       const seen = new Set<string>();
-      const deduped: { word: string }[] = [];
+      const deduped: { word: string; aliases?: string[] }[] = [];
       for (const entry of entries) {
         const lower = entry.word.toLowerCase();
         if (!seen.has(lower)) {
           seen.add(lower);
-          deduped.push(entry);
+          deduped.push({
+            word: entry.word,
+            aliases: entry.aliases?.filter(Boolean),
+          });
         }
       }
 
       const removedCount = entries.length - deduped.length;
-      const dedupedText = deduped.map(e => e.word).join('\n');
+      const dedupedText = formatEntriesText(deduped);
 
       // 更新显示文本为去重后的版本，避免重复触发
       if (removedCount > 0) {

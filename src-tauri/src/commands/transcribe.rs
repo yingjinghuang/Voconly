@@ -5,7 +5,7 @@ use crate::config::{AppConfig, AppServices};
 use crate::dictionary::{DictionaryMatcher, UserDictionary};
 use crate::model_manager::ModelManager;
 use ferrous_opencc::{config::BuiltinConfig, OpenCC};
-use log::{debug, info};
+use log::{debug, info, warn};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -380,9 +380,96 @@ fn remote_asr_endpoint(base_url: &str) -> String {
     }
 }
 
-fn transcribe_samples_via_api(
+fn is_gpt_transcribe_model(model: &str) -> bool {
+    model.trim().eq_ignore_ascii_case("gpt-transcribe")
+}
+
+fn safe_asr_hint(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| matches!(c, '<' | '>' | '\r' | '\n'))
+    {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool) -> String {
+    let mut prompt = String::from(
+        "Personal voice typing. The speaker uses Mandarin Chinese and English, often code-switching. Transcribe Mandarin in Simplified Chinese and preserve English words, names, acronyms, and technical terms in Latin spelling. Do not translate between Chinese and English.",
+    );
+
+    let pronunciation_hints: Vec<String> = if dictionary.enabled {
+        dictionary
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let word = safe_asr_hint(&entry.word)?;
+                let aliases: Vec<String> = entry
+                    .aliases
+                    .iter()
+                    .filter_map(|alias| safe_asr_hint(alias))
+                    .collect();
+                if aliases.is_empty() {
+                    None
+                } else {
+                    Some(format!(
+                        "{} may be pronounced like {}; when that name or term is spoken, spell it as {}.",
+                        word,
+                        aliases.join(" / "),
+                        word
+                    ))
+                }
+            })
+            .take(30)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if !pronunciation_hints.is_empty() {
+        prompt.push_str(" Vocabulary spelling and pronunciation hints: ");
+        prompt.push_str(&pronunciation_hints.join(" "));
+    }
+
+    if strict_script {
+        prompt.push_str(
+            " Output must contain only Simplified Chinese characters, Latin letters, digits, whitespace, and ordinary punctuation. Never output Korean Hangul, Japanese kana, Cyrillic, Arabic, Hebrew, Greek, Devanagari, Thai, or other writing systems.",
+        );
+    }
+
+    // Keep the request comfortably below model prompt limits even with a large dictionary.
+    prompt.chars().take(4000).collect()
+}
+
+fn contains_unexpected_script(text: &str) -> bool {
+    text.chars().any(|c| {
+        let u = c as u32;
+        matches!(
+            u,
+            0x0370..=0x052F // Greek + Cyrillic
+                | 0x0590..=0x08FF // Hebrew + Arabic blocks
+                | 0x0900..=0x097F // Devanagari
+                | 0x0E00..=0x0E7F // Thai
+                | 0x1100..=0x11FF // Hangul Jamo
+                | 0x3040..=0x30FF // Hiragana + Katakana
+                | 0x3130..=0x318F // Hangul Compatibility Jamo
+                | 0x31F0..=0x31FF // Katakana Phonetic Extensions
+                | 0xA960..=0xA97F // Hangul Jamo Extended-A
+                | 0xAC00..=0xD7AF // Hangul Syllables
+                | 0xD7B0..=0xD7FF // Hangul Jamo Extended-B
+        )
+    })
+}
+
+fn transcribe_samples_via_api_once(
     samples: &[f32],
     api: &crate::config::AsrApiConfig,
+    dictionary: &UserDictionary,
+    strict_script: bool,
 ) -> Result<String, String> {
     if samples.is_empty() {
         return Ok(String::new());
@@ -399,9 +486,33 @@ fn transcribe_samples_via_api(
         .file_name("recording.wav")
         .mime_str("audio/wav")
         .map_err(|e| format!("Failed to build ASR upload: {}", e))?;
-    let form = reqwest::blocking::multipart::Form::new()
+    let mut form = reqwest::blocking::multipart::Form::new()
         .text("model", api.model.clone())
         .part("file", part);
+
+    // OpenAI's current gpt-transcribe model supports multiple language hints,
+    // free-form context, and literal keyword hints. Keep custom compatible
+    // endpoints on the legacy minimal request unless they explicitly use this model.
+    if is_gpt_transcribe_model(&api.model) {
+        form = form
+            .text("languages[]", "zh-cn")
+            .text("languages[]", "en")
+            .text(
+                "prompt",
+                build_gpt_transcribe_prompt(dictionary, strict_script),
+            );
+
+        if dictionary.enabled {
+            for keyword in dictionary
+                .entries
+                .iter()
+                .filter_map(|entry| safe_asr_hint(&entry.word))
+                .take(50)
+            {
+                form = form.text("keywords[]", keyword);
+            }
+        }
+    }
 
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(api.timeout_secs.max(10)))
@@ -432,6 +543,30 @@ fn transcribe_samples_via_api(
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .ok_or_else(|| "ASR API response did not contain text".to_string())
+}
+
+fn transcribe_samples_via_api(
+    samples: &[f32],
+    api: &crate::config::AsrApiConfig,
+    dictionary: &UserDictionary,
+) -> Result<String, String> {
+    let text = transcribe_samples_via_api_once(samples, api, dictionary, false)?;
+
+    if is_gpt_transcribe_model(&api.model) && contains_unexpected_script(&text) {
+        warn!(
+            "[Transcribe] gpt-transcribe returned an unexpected script; retrying with a strict zh/en script constraint"
+        );
+        let retry = transcribe_samples_via_api_once(samples, api, dictionary, true)?;
+        if contains_unexpected_script(&retry) {
+            return Err(
+                "ASR returned text outside the configured Chinese/English scripts after retry"
+                    .to_string(),
+            );
+        }
+        return Ok(retry);
+    }
+
+    Ok(text)
 }
 
 fn postprocess_api_text(
@@ -467,28 +602,28 @@ pub async fn transcribe_audio(
     let audio_samples = decode_audio_to_samples(&request.audio_path)?;
     info!("Audio decoded: {} samples", audio_samples.len());
 
-    let api_config = {
+    let (api_config, api_dictionary, api_output_script) = {
         let config = services
             .config
             .lock()
             .map_err(|e| format!("Failed to lock config: {}", e))?;
-        config.asr_api.clone()
+        (
+            config.asr_api.clone(),
+            config.user_dictionary.clone(),
+            config.output_script.clone(),
+        )
     };
     if api_config.enabled {
         let samples = audio_samples.clone();
         let api = api_config.clone();
-        let text = tokio::task::spawn_blocking(move || transcribe_samples_via_api(&samples, &api))
-            .await
-            .map_err(|e| format!("ASR API worker failed: {}", e))??;
-        let (dictionary, output_script) = {
-            let config = services
-                .config
-                .lock()
-                .map_err(|e| format!("Failed to lock config: {}", e))?;
-            (config.user_dictionary.clone(), config.output_script.clone())
-        };
+        let dictionary_for_request = api_dictionary.clone();
+        let text = tokio::task::spawn_blocking(move || {
+            transcribe_samples_via_api(&samples, &api, &dictionary_for_request)
+        })
+        .await
+        .map_err(|e| format!("ASR API worker failed: {}", e))??;
         return Ok(TranscribeResponse {
-            text: postprocess_api_text(text, &dictionary, &output_script),
+            text: postprocess_api_text(text, &api_dictionary, &api_output_script),
             language: None,
             segments: Vec::new(),
         });
@@ -591,27 +726,24 @@ pub fn transcribe_samples_internal(
 
     // API ASR is independent from the text-polishing provider. When enabled it
     // bypasses the local ModelManager entirely.
-    let api_config = {
+    let (api_config, api_dictionary, api_output_script) = {
         let config = services
             .config
             .lock()
             .map_err(|e| format!("Failed to lock config: {}", e))?;
-        config.asr_api.clone()
+        (
+            config.asr_api.clone(),
+            config.user_dictionary.clone(),
+            config.output_script.clone(),
+        )
     };
     if api_config.enabled {
         let transcribe_start = std::time::Instant::now();
-        let text = transcribe_samples_via_api(samples, &api_config)?;
+        let text = transcribe_samples_via_api(samples, &api_config, &api_dictionary)?;
         let transcribe_ms = transcribe_start.elapsed().as_millis() as u64;
-        let (dictionary, output_script) = {
-            let config = services
-                .config
-                .lock()
-                .map_err(|e| format!("Failed to lock config: {}", e))?;
-            (config.user_dictionary.clone(), config.output_script.clone())
-        };
 
         return Ok(TranscribeResultInternal {
-            text: postprocess_api_text(text, &dictionary, &output_script),
+            text: postprocess_api_text(text, &api_dictionary, &api_output_script),
             model_id: format!("api:{}", api_config.model),
             transcribe_time_ms: transcribe_ms,
             audio_duration_ms,
