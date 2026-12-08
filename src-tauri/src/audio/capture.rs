@@ -23,13 +23,11 @@ use std::path::PathBuf;
 /// Maximum time to wait for audio chunks before considering the stream dead
 const MAX_RECV_TIMEOUT_MS: u64 = 5000;
 
-/// Soft threshold: after this duration, VAD becomes extremely sensitive
-/// (minimal hangover tolerance for finding any pause to segment)
-/// Set to 10s to give a 5-second window (10-15s) to find a pause before hard threshold
+/// Default/local soft threshold: after this duration, VAD becomes more sensitive.
+/// API transcription overrides this with a longer threshold to preserve context.
 const SOFT_THRESHOLD_SECS: f64 = 10.0;
 
-/// Hard threshold: force segment if exceeded, regardless of VAD state
-/// This is the last resort - should rarely trigger if soft threshold works correctly
+/// Default/local hard threshold. API transcription uses a longer hard limit.
 const HARD_THRESHOLD_SECS: f64 = 15.0;
 const API_SOFT_THRESHOLD_SECS: f64 = 20.0;
 const API_HARD_THRESHOLD_SECS: f64 = 30.0;
@@ -1088,6 +1086,8 @@ fn run_consumer(
                 Cmd::Start(scene_id) => {
                     recognition_session_id = recognition_session_id.wrapping_add(1);
                     rolling_asr_context.clear();
+                    current_soft_threshold_secs = SOFT_THRESHOLD_SECS;
+                    current_hard_threshold_secs = HARD_THRESHOLD_SECS;
                     stop_flag.store(false, Ordering::Relaxed);
                     processed_samples.clear();
                     recording = true;
@@ -1157,8 +1157,6 @@ fn run_consumer(
                     } else if let Some(services) =
                         app_handle.try_state::<crate::config::AppServices>()
                     {
-                        current_soft_threshold_secs = SOFT_THRESHOLD_SECS;
-                        current_hard_threshold_secs = HARD_THRESHOLD_SECS;
                         if let Some(model_manager_guard) = services.model_manager.lock().ok() {
                             if let Some(model_manager) = model_manager_guard.as_ref() {
                                 // 获取场景对应的模型路径（仅 GGUF 模型）
