@@ -34,12 +34,16 @@ When `asr_api.enabled` is true:
 
 1. local model loading is bypassed;
 2. local native-streaming capability probes are bypassed;
-3. no local stream router is created for the session;
-4. samples are encoded to mono 16 kHz WAV;
-5. the app sends a multipart request to an OpenAI-compatible `/audio/transcriptions` endpoint;
-6. returned text still goes through the normal dictionary/script post-processing path.
+3. no local model stream router is created for the session;
+4. for the official OpenAI endpoint with `gpt-transcribe` (or `gpt-live-transcribe`), one persistent Realtime transcription WebSocket is created per microphone recording;
+5. VAD-finalized speech segments are committed as turns in that same session, so later turns inherit earlier transcription context;
+6. Realtime input is resampled from the app's 16 kHz mono float pipeline to 24 kHz mono PCM16;
+7. the session receives Chinese/English language hints plus dictionary keywords and pronunciation context;
+8. if Realtime setup or a turn fails, that turn falls back to the existing multipart `/audio/transcriptions` path and the rest of that recording stays on HTTP;
+9. custom OpenAI-compatible endpoints continue to use multipart HTTP;
+10. returned text still goes through the normal dictionary/script post-processing path.
 
-This deterministic routing rule prevents a previously loaded streaming model from silently taking over an API session.
+This deterministic routing rule prevents a previously loaded local streaming model from silently taking over an API session while keeping HTTP as a lossless compatibility/failure fallback.
 
 ## 3. Long-recording correctness
 
@@ -57,6 +61,8 @@ Rules:
 - A recording stop drains pending Final work with a substantially longer safety window than the original implementation.
 
 The invariant is that preview quality may degrade under load, but the final delivered transcript must not lose completed segments.
+
+Every recording also has a monotonically increasing recognition session ID. Results from an older recording are ignored even if a slow ASR worker finishes after cancel/stop and a new recording has already started. The in-flight worker count is not reset artificially across sessions, so stale work cannot bypass the single-recognition-worker resource limit.
 
 ## 4. API error observability
 
