@@ -98,6 +98,8 @@ enum RecognitionKind {
 
 /// 识别任务
 struct RecognitionTask {
+    /// Recording session generation. Results from older generations are ignored.
+    session_id: u64,
     /// 音频样本
     samples: Vec<f32>,
     /// 任务类型
@@ -114,6 +116,8 @@ struct RecognitionTask {
 
 /// 识别结果
 struct RecognitionResult {
+    /// Recording session generation.
+    session_id: u64,
     /// 任务类型
     kind: RecognitionKind,
     /// 片段索引
@@ -577,6 +581,10 @@ fn run_consumer(
     /// 版本号计数器（递增，用于防止旧结果覆盖新结果）
     let mut recognition_version: u32 = 0;
 
+    /// Monotonic recording generation used to reject late results from an older
+    /// recording after cancel/stop followed by a new start.
+    let mut recognition_session_id: u64 = 0;
+
     /// 下一次 Partial 触发的样本位置
     let mut next_partial_sample: usize = 0;
 
@@ -631,6 +639,7 @@ fn run_consumer(
         let tx = tx.clone();
         let app_handle = app_handle.clone();
         let scene_id = scene_id.to_string();
+        let session_id = task.session_id;
         let segment_index = task.segment_index;
         let version = task.version;
         let kind = task.kind;
@@ -690,6 +699,7 @@ fn run_consumer(
             );
 
             let result = RecognitionResult {
+                session_id,
                 kind,
                 segment_index,
                 version,
@@ -820,6 +830,7 @@ fn run_consumer(
                             // 递增版本号
                             recognition_version += 1;
                             let task = RecognitionTask {
+                                session_id: recognition_session_id,
                                 samples: segment_buffer.clone(),
                                 kind: RecognitionKind::Partial,
                                 segment_index: partial_segment_index,
@@ -864,6 +875,7 @@ fn run_consumer(
                             if speech_started && !segment_buffer.is_empty() {
                                 recognition_version += 1;
                                 let task = RecognitionTask {
+                                    session_id: recognition_session_id,
                                     samples: segment_buffer.clone(),
                                     kind: RecognitionKind::Final,
                                     segment_index: partial_segment_index,
@@ -907,6 +919,7 @@ fn run_consumer(
                             // 递增版本号
                             recognition_version += 1;
                             let task = RecognitionTask {
+                                session_id: recognition_session_id,
                                 samples: segment_buffer.clone(),
                                 kind: RecognitionKind::Final,
                                 segment_index: partial_segment_index,
@@ -962,6 +975,19 @@ fn run_consumer(
 
         // ===== Partial/Final: 处理识别结果 =====
         while let Ok(recognition) = recognition_rx.try_recv() {
+            // This counter tracks real in-flight work across recording sessions.
+            active_recognition_threads = active_recognition_threads.saturating_sub(1);
+
+            if recognition.session_id != recognition_session_id {
+                log::debug!(
+                    "[Queue] Ignoring stale recognition result: result_session={}, current_session={}, active_threads={}",
+                    recognition.session_id,
+                    recognition_session_id,
+                    active_recognition_threads
+                );
+                continue;
+            }
+
             match recognition.kind {
                 RecognitionKind::Partial => {
                     // 发送 Partial 事件
@@ -973,8 +999,8 @@ fn run_consumer(
                         end_ms: recognition.end_ms,
                     };
                     let _ = app_handle.emit_to("float-panel", "streaming-partial-update", &event);
-                    log::debug!("[Partial/Final] Partial result: index={}, version={}, text={}",
-                        recognition.segment_index, recognition.version, recognition.text);
+                    log::debug!("[Partial/Final] Partial result: index={}, version={}, chars={}",
+                        recognition.segment_index, recognition.version, recognition.text.chars().count());
                 }
                 RecognitionKind::Final => {
                     // 发送 Final 事件
@@ -986,8 +1012,8 @@ fn run_consumer(
                         end_ms: recognition.end_ms,
                     };
                     let _ = app_handle.emit_to("float-panel", "streaming-final-update", &event);
-                    log::debug!("[Partial/Final] Final result: index={}, version={}, text={}",
-                        recognition.segment_index, recognition.version, recognition.text);
+                    log::debug!("[Partial/Final] Final result: index={}, version={}, chars={}",
+                        recognition.segment_index, recognition.version, recognition.text.chars().count());
 
                     // 【新增】追加到后端 preview_text
                     if !recognition.text.is_empty() {
@@ -1009,7 +1035,6 @@ fn run_consumer(
                     });
                 }
             }
-            active_recognition_threads = active_recognition_threads.saturating_sub(1);
             log::debug!("[Queue] 任务结束, active_threads={}", active_recognition_threads);
         }
 
@@ -1028,6 +1053,7 @@ fn run_consumer(
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 Cmd::Start(scene_id) => {
+                    recognition_session_id = recognition_session_id.wrapping_add(1);
                     stop_flag.store(false, Ordering::Relaxed);
                     processed_samples.clear();
                     recording = true;
@@ -1057,7 +1083,7 @@ fn run_consumer(
                     speech_start_sample = 0;
                     total_samples_processed = 0;
                     speech_started = false;
-                    active_recognition_threads = 0;
+                    // Keep in-flight worker count across sessions; stale tasks still consume the single worker until they actually finish.
                     pending_queue.clear();
 
                     // === 模型能力检测 ===
@@ -1272,6 +1298,7 @@ fn run_consumer(
 
                             recognition_version += 1;
                             let task = RecognitionTask {
+                                session_id: recognition_session_id,
                                 samples: segment_buffer.clone(),
                                 kind: RecognitionKind::Final,
                                 segment_index: partial_segment_index,
@@ -1306,6 +1333,18 @@ fn run_consumer(
 
                             // 处理已完成的识别结果
                             while let Ok(recognition) = recognition_rx.try_recv() {
+                                active_recognition_threads = active_recognition_threads.saturating_sub(1);
+
+                                if recognition.session_id != recognition_session_id {
+                                    log::debug!(
+                                        "[Stop] Ignoring stale recognition result: result_session={}, current_session={}, active_threads={}",
+                                        recognition.session_id,
+                                        recognition_session_id,
+                                        active_recognition_threads
+                                    );
+                                    continue;
+                                }
+
                                 match recognition.kind {
                                     RecognitionKind::Partial => {
                                         let event = StreamingPartialEvent {
@@ -1334,7 +1373,7 @@ fn run_consumer(
                                                         preview.push(' ');
                                                     }
                                                     preview.push_str(&recognition.text);
-                                                    log::info!("[Stop] Appended to preview_text: {}", recognition.text);
+                                                    log::info!("[Stop] Appended to preview_text, chars={}", recognition.text.chars().count());
                                                 }
                                             }
                                             let _ = app_handle.emit("transcription-result", TranscriptionText {
@@ -1344,7 +1383,6 @@ fn run_consumer(
                                         }
                                     }
                                 }
-                                active_recognition_threads = active_recognition_threads.saturating_sub(1);
                             }
 
                             // 检查是否所有任务都完成：队列为空 且 没有活跃线程
@@ -1432,9 +1470,14 @@ fn run_consumer(
                         }
                     }
 
+                    // Any task that somehow outlives Stop (for example after the
+                    // bounded wait above) must not be able to mutate the next session.
+                    recognition_session_id = recognition_session_id.wrapping_add(1);
                     log::info!("Recording stopped");
                 }
                 Cmd::Cancel => {
+                    // Invalidate any in-flight recognition task immediately.
+                    recognition_session_id = recognition_session_id.wrapping_add(1);
                     recording = false;
                     stop_flag.store(true, Ordering::Relaxed);
                     log::info!("[Capture] Cancel command received, discarding all audio data");
@@ -1458,7 +1501,7 @@ fn run_consumer(
                     speech_start_sample = 0;
                     total_samples_processed = 0;
                     speech_started = false;
-                    active_recognition_threads = 0;
+                    // Keep in-flight worker count across sessions; stale tasks still consume the single worker until they actually finish.
                     pending_queue.clear();
 
                     // Reset VAD status

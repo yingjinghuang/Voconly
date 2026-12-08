@@ -21,14 +21,10 @@ import { useRecorder } from './hooks/useRecorder';
 import MemoryErrorDialog from './components/MemoryErrorDialog';
 import PermissionRestartDialog from './components/PermissionRestartDialog';
 import {
-  recordPerformance,
   initPerformanceCache,
   initLlmPerformanceCache,
   reloadLlmCacheFromBackend,
-  estimateTranscribeTime,
   estimateLlmTime,
-  logOverallPerformance,
-  getAllStats,
 } from './services/performance';
 import { typeTextSafe, type InputOutcome } from './services/keyboard';
 import { showFloatPanel, hideFloatPanel } from './services/floatPanel';
@@ -1207,28 +1203,9 @@ function App() {
 
       stepStart = recordTime('语音识别', stepStart);
 
-      const transcribeTime = (Date.now() - stepStart) / 1000;
-
-      // 收集 ASR 性能数据（用于综合日志）
-      const asrStats = getAllStats();
-      const asrKey = `${fullModelId}_${device}`;
-      const asrEntry = asrStats[asrKey];
-      const asrEstimate = estimateTranscribeTime(fullModelId, device, audioDuration);
-
-      // ASR 性能数据
-      const performanceData = {
-        asrModelId: fullModelId,
-        asrDevice: device,
-        asrEstimatedTime: asrEstimate.estimatedTime,
-        asrActualTime: transcribeTime,
-        asrSamples: asrEntry?.samples || 0,
-        asrAvgRtf: asrEntry?.avgRtf || asrEstimate.avgRtf,
-      };
-
-      // 记录性能数据（更新缓存）
-      if (audioDuration > 0 && transcribeTime > 0) {
-        recordPerformance(fullModelId, device, audioDuration, transcribeTime);
-      }
+      // ASR performance is recorded by the backend recognition worker with the
+      // real audio/transcription duration. Do not record a second frontend sample
+      // here: at this point we only fetch already-produced preview text.
 
       if (!recognizedText || recognizedText.trim() === '') {
         log.info('No text recognized');
@@ -1236,7 +1213,7 @@ function App() {
         return;
       }
 
-      log.info(`Recognized text: ${recognizedText}`);
+      log.debug(`Recognized text length: ${recognizedText.length} chars`);
 
       // ASR 完成，如果有 LLM 配置且未双击跳过，发送更新事件通知 FloatPanel
       // 此时 text_len 已确定，可重新精确预估 LLM 时间
@@ -1309,7 +1286,7 @@ function App() {
             }
           }
 
-          log.debug(`[LLM] Final prompt: ${finalPrompt}`);
+          log.debug(`[LLM] Final prompt length: ${finalPrompt?.length || 0} chars`);
 
           const response = await processTextForSceneWithProgress(scene.id, recognizedText, finalPrompt);
           if (response.success) {
@@ -1380,7 +1357,7 @@ function App() {
 
       if (llmResult.processed) {
         const llmActualTime = (Date.now() - llmStartTime) / 1000;
-        log.debug(`LLM processed text: ${llmResult.text}`);
+        log.debug(`LLM processed text length: ${llmResult.text.length} chars`);
         recognizedText = llmResult.text;
         stepStart = recordTime('LLM 后处理', stepStart);
 
@@ -1403,16 +1380,6 @@ function App() {
       } else {
         log.debug('LLM not processed, using original text');
       }
-
-      // 打印综合性能对比日志
-      logOverallPerformance({
-        ...performanceData,
-        llmModelId: llmPerformanceData.modelId,
-        llmEstimatedTime: llmPerformanceData.estimatedTime,
-        llmActualTime: llmPerformanceData.actualTime,
-        llmSamples: llmPerformanceData.samples,
-        llmAvgTimePerChar: llmPerformanceData.avgTimePerChar,
-      });
 
       // Step 4: Hide pill panel (only if LLM succeeded or was not enabled)
       // 如果 LLM 失败或文本过长，药丸会显示错误状态等待用户确认，这里不隐藏
@@ -1442,7 +1409,7 @@ function App() {
         });
         setHistory(prev => [newRecord, ...prev]);
         reportTextDelivery(result);
-        log.debug(`Saved to history: ${JSON.stringify(newRecord)}`);
+        log.debug(`Saved history record id=${newRecord.id}, chars=${newRecord.content.length}`);
 
         // 通知首页刷新统计数据
         window.dispatchEvent(new CustomEvent('history-updated'));
@@ -1501,7 +1468,7 @@ function App() {
       stepStart = recordTime('历史记录保存', stepStart);
       setHistory(prev => [newRecord, ...prev]);
       reportTextDelivery(deliveryResult);
-      log.debug(`Saved to history: ${JSON.stringify(newRecord)}`);
+      log.debug(`Saved history record id=${newRecord.id}, chars=${newRecord.content.length}`);
 
       // 通知首页刷新统计数据
       window.dispatchEvent(new CustomEvent('history-updated'));

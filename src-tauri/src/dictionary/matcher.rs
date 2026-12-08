@@ -128,24 +128,10 @@ fn extract_punctuation(word: &str) -> (String, String, String) {
     (prefix, core, suffix)
 }
 
-/// 保留原始单词的大小写模式
-fn preserve_case(original: &str, replacement: &str) -> String {
-    if original.chars().all(|c| c.is_uppercase()) {
-        replacement.to_uppercase()
-    } else if original
-        .chars()
-        .next()
-        .map(|c| c.is_uppercase())
-        .unwrap_or(false)
-    {
-        let mut chars: Vec<char> = replacement.chars().collect();
-        if let Some(first) = chars.first_mut() {
-            *first = first.to_uppercase().next().unwrap_or(*first);
-        }
-        chars.into_iter().collect()
-    } else {
-        replacement.to_lowercase()
-    }
+/// User dictionary entries define canonical output spelling.
+/// Keep that spelling exactly instead of inheriting ASR casing (e.g. ChatGPT).
+fn canonical_spelling(replacement: &str) -> String {
+    replacement.to_string()
 }
 
 /// 词典匹配器
@@ -274,7 +260,7 @@ impl DictionaryMatcher {
                 // 尝试匹配
                 if let Some(replacement) = self.find_best_match(&ngram) {
                     // 保留第一个单词的大小写
-                    let preserved = preserve_case(words[i], &replacement);
+                    let preserved = canonical_spelling(&replacement);
                     result.push(preserved);
                     i += n;
                     matched = true;
@@ -288,7 +274,7 @@ impl DictionaryMatcher {
 
                 if !core.is_empty() {
                     if let Some(replacement) = self.find_best_match(&core) {
-                        let preserved = preserve_case(&core, &replacement);
+                        let preserved = canonical_spelling(&replacement);
                         result.push(format!("{}{}{}", prefix, preserved, suffix));
                         i += 1;
                         matched = true;
@@ -385,6 +371,17 @@ mod tests {
         let matcher = DictionaryMatcher::new(&entries, 0.5);
         let result = matcher.apply("你号");
         assert_eq!(result, "你好");
+    }
+
+    #[test]
+    fn test_canonical_casing_is_preserved() {
+        let entries = vec![DictionaryEntry {
+            word: "ChatGPT".to_string(),
+            aliases: vec!["chatgpt".to_string()],
+        }];
+        let matcher = DictionaryMatcher::new(&entries, 0.13);
+
+        assert_eq!(matcher.apply("use chatgpt"), "use ChatGPT");
     }
 
     #[test]

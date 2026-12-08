@@ -248,14 +248,14 @@ impl LlmProvider for OpenAiCompatibleProvider {
         // 用户内容包装（帮助模型区分指令和待处理内容）
         let user_content = format!("<content>\n{}\n</content>", text);
 
-        // 详细日志：显示最终发送给LLM的完整内容
-        log::info!("═══════════════════════════════════════════════════════════════");
-        log::info!("[{}] 最终发送给LLM的提示词:", self.meta.label);
-        log::info!("───────────────────────────────────────────────────────────────");
-        log::info!("[System Prompt]:\n{}", system_prompt);
-        log::info!("───────────────────────────────────────────────────────────────");
-        log::info!("[User Content]:\n{}", user_content);
-        log::info!("═══════════════════════════════════════════════════════════════");
+        // Avoid logging dictated text or prompt contents. This is a local-first
+        // voice input tool, and transcripts may contain sensitive information.
+        log::debug!(
+            "[{}] LLM payload sizes: system_prompt_chars={}, user_content_chars={}",
+            self.meta.label,
+            system_prompt.chars().count(),
+            user_content.chars().count()
+        );
 
         // 动态计算 max_tokens
         // 对于在线 Provider（非 Ollama）：max_tokens = 输入字符数 * 5
@@ -263,21 +263,19 @@ impl LlmProvider for OpenAiCompatibleProvider {
         // 估算：中文字符 ≈ 1.5-2 tokens，保守用 2，所以 char_count * 5 已经足够
         let input_chars = system_prompt.chars().count() + user_content.chars().count();
 
-        // 获取 Provider 实例级别的 max_tokens 配置（优先级高于全局 config）
-        let instance_max_tokens = self.instance.max_tokens.unwrap_or(1024);
-
         let dynamic_max_tokens = if self.meta.id == "ollama" {
-            // Ollama 是本地模型，使用 1.5 倍
-            // 但也要考虑 context_limit 和 instance.max_tokens
+            // Local models keep the existing global/provider limit semantics.
+            let output_token_limit = self.instance.max_tokens.unwrap_or(config.max_tokens).max(1);
             let computed = (input_chars * 3 / 2).max(100) as u32;
-            let limit = self.instance.context_limit.unwrap_or(4096);
-            computed.min(limit).min(instance_max_tokens)
+            let context_limit = self.instance.context_limit.unwrap_or(4096);
+            computed.min(context_limit).min(output_token_limit)
         } else {
-            // 在线 Provider，使用 5 倍，保证 reasoning 模型有足够空间
-            // 保守估计：char_count * 5 ≈ token_count * 2.5（考虑中文字符 ≈ 2 tokens）
-            let computed = (input_chars * 5) as u32;
-            // 使用 instance.max_tokens 作为上限（默认 16384）
-            computed.min(instance_max_tokens.max(16384))
+            // Online providers historically allowed long file-processing outputs.
+            // Preserve the 16k default, but when a provider explicitly supplies
+            // max_tokens treat it as a real cap (the previous .max(16384) ignored it).
+            let output_token_limit = self.instance.max_tokens.unwrap_or(16384).max(1);
+            let computed = (input_chars * 5).max(100) as u32;
+            computed.min(output_token_limit)
         };
 
         log::info!(
@@ -361,10 +359,12 @@ impl LlmProvider for OpenAiCompatibleProvider {
             );
         }
 
-        log::info!(
-            "[{}] Full request body: {}",
+        log::debug!(
+            "[{}] Request prepared: model={}, max_tokens={}, temperature={}",
             self.meta.label,
-            serde_json::to_string_pretty(&body).unwrap_or_else(|_| "serialize error".to_string())
+            config.provider.model,
+            dynamic_max_tokens,
+            config.temperature
         );
 
         let request = self
