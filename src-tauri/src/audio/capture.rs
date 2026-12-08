@@ -1451,12 +1451,12 @@ fn run_consumer(
                             while active_recognition_threads < MAX_PARALLEL_RECOGNITIONS && !pending_queue.is_empty() {
                                 if let Some(task) = pending_queue.pop() {
                                     spawn_recognition_task(
-                    &recognition_tx,
-                    task,
-                    &app_handle,
-                    &current_scene_id,
-                    realtime_api_router.clone(),
-                );
+                                        &recognition_tx,
+                                        task,
+                                        &app_handle,
+                                        &current_scene_id,
+                                        realtime_api_router.clone(),
+                                    );
                                     active_recognition_threads += 1;
                                     log::info!("[Stop] Started queued task, active_threads={}", active_recognition_threads);
                                 }
@@ -1565,6 +1565,24 @@ fn run_consumer(
 
                         // 重置 VAD 敏感度
                         reset_vad_sensitivity(&mut soft_threshold_active, &vad, "Stop");
+                    }
+
+                    // Close the API Realtime session after all queued finalized turns
+                    // have been collected. On an abnormal timeout, detach instead of
+                    // blocking Stop indefinitely; the session-id guard protects the next recording.
+                    if let Some(router) = realtime_api_router.take() {
+                        router.cancel();
+                    }
+                    if let Some(handle) = realtime_api_worker_handle.take() {
+                        if active_recognition_threads == 0 {
+                            let _ = handle.join();
+                            log::info!("[RealtimeASR] Worker joined after recording stop");
+                        } else {
+                            log::warn!(
+                                "[RealtimeASR] Detaching worker after stop with {} recognition task(s) still active",
+                                active_recognition_threads
+                            );
+                        }
                     }
 
                     // Drain remaining audio - minimal timeout for fast response
@@ -1680,6 +1698,13 @@ fn run_consumer(
                         log::info!("[Capture] Cancel: stream router cleared");
                     }
 
+                    if let Some(router) = realtime_api_router.take() {
+                        router.cancel();
+                    }
+                    if realtime_api_worker_handle.take().is_some() {
+                        log::info!("[RealtimeASR] Cancelled API transcription worker");
+                    }
+
                     stop_flag.store(false, Ordering::Relaxed);
                     log::info!("Recording cancelled, all data discarded");
                 }
@@ -1689,6 +1714,10 @@ fn run_consumer(
                 }
                 Cmd::Shutdown => {
                     stop_flag.store(true, Ordering::Relaxed);
+                    if let Some(router) = realtime_api_router.take() {
+                        router.cancel();
+                    }
+                    let _ = realtime_api_worker_handle.take();
                     return;
                 }
             }
