@@ -418,14 +418,18 @@ async fn process_text_with_shared_config(
             // 构建词典提示
             let dict_words: Vec<String> = dict.entries.iter().map(|e| {
                 if e.aliases.is_empty() {
-                    e.word.clone()
+                    format!("标准拼写 / canonical: {}", e.word)
                 } else {
-                    format!("{} (别名: {})", e.word, e.aliases.join(", "))
+                    format!(
+                        "标准拼写 / canonical: {}; 发音或常见误识别 / pronunciation or ASR variants: {}; 输出时使用标准拼写",
+                        e.word,
+                        e.aliases.join(", ")
+                    )
                 }
             }).collect();
 
             let dict_prompt = format!(
-                "\n\n[用户词典 - 请确保以下词汇被正确识别和使用]\n{}",
+                "\n\n[用户词典 / User dictionary - canonical spelling takes priority]\n{}",
                 dict_words.join("\n")
             );
 
@@ -646,14 +650,18 @@ pub async fn llm_process_text_for_scene_with_progress(
             // 构建词典提示
             let dict_words: Vec<String> = dict.entries.iter().map(|e| {
                 if e.aliases.is_empty() {
-                    e.word.clone()
+                    format!("标准拼写 / canonical: {}", e.word)
                 } else {
-                    format!("{} (别名: {})", e.word, e.aliases.join(", "))
+                    format!(
+                        "标准拼写 / canonical: {}; 发音或常见误识别 / pronunciation or ASR variants: {}; 输出时使用标准拼写",
+                        e.word,
+                        e.aliases.join(", ")
+                    )
                 }
             }).collect();
 
             let dict_prompt = format!(
-                "\n\n[用户词典 - 请确保以下词汇被正确识别和使用]\n{}",
+                "\n\n[用户词典 / User dictionary - canonical spelling takes priority]\n{}",
                 dict_words.join("\n")
             );
 
