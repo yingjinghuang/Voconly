@@ -172,7 +172,7 @@ pub fn run_stream_worker(
                     match stream.finalize() {
                         Ok(_) => {
                             let text = stream.text();
-                            info!("[StreamingWorker] Finalized, emitting final text: {}", text.display());
+                            info!("[StreamingWorker] Finalized, final text chars={}", text.display().chars().count());
                             // Emit the finalized text as well. The last tentative
                             // update can differ from stream.text() after finalize().
                             emit_streaming_text(&app_handle, &text, true);
