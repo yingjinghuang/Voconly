@@ -399,7 +399,7 @@ async fn connect_and_configure(
         "model": api.model.trim(),
         "prompt": prompt,
         "keywords": keywords,
-        "languages": ["zh-cn", "en"]
+        "languages": ["zh", "en"]
     });
 
     let update = json!({
