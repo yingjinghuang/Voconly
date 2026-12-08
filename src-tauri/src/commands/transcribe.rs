@@ -380,7 +380,7 @@ fn remote_asr_endpoint(base_url: &str) -> String {
     }
 }
 
-fn is_gpt_transcribe_model(model: &str) -> bool {
+pub(crate) fn is_gpt_transcribe_model(model: &str) -> bool {
     model.trim().eq_ignore_ascii_case("gpt-transcribe")
 }
 
@@ -397,7 +397,20 @@ fn safe_asr_hint(value: &str) -> Option<String> {
     }
 }
 
-fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool) -> String {
+pub(crate) fn gpt_transcribe_keywords(dictionary: &UserDictionary) -> Vec<String> {
+    if !dictionary.enabled {
+        return Vec::new();
+    }
+
+    dictionary
+        .entries
+        .iter()
+        .filter_map(|entry| safe_asr_hint(&entry.word))
+        .take(50)
+        .collect()
+}
+
+pub(crate) fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool) -> String {
     let mut prompt = String::from(
         "Personal voice typing. The speaker uses Mandarin Chinese and English, often code-switching. Transcribe Mandarin in Simplified Chinese and preserve English words, names, acronyms, and technical terms in Latin spelling. Do not translate between Chinese and English.",
     );
@@ -445,7 +458,7 @@ fn build_gpt_transcribe_prompt(dictionary: &UserDictionary, strict_script: bool)
     prompt.chars().take(4000).collect()
 }
 
-fn contains_unexpected_script(text: &str) -> bool {
+pub(crate) pub(crate) fn contains_unexpected_script(text: &str) -> bool {
     text.chars().any(|c| {
         let u = c as u32;
         matches!(
@@ -502,15 +515,8 @@ fn transcribe_samples_via_api_once(
                 build_gpt_transcribe_prompt(dictionary, strict_script),
             );
 
-        if dictionary.enabled {
-            for keyword in dictionary
-                .entries
-                .iter()
-                .filter_map(|entry| safe_asr_hint(&entry.word))
-                .take(50)
-            {
-                form = form.text("keywords[]", keyword);
-            }
+        for keyword in gpt_transcribe_keywords(dictionary) {
+            form = form.text("keywords[]", keyword);
         }
     }
 
@@ -569,7 +575,7 @@ fn transcribe_samples_via_api(
     Ok(text)
 }
 
-fn postprocess_api_text(
+pub(crate) fn postprocess_api_text(
     mut text: String,
     dictionary: &UserDictionary,
     output_script: &str,
