@@ -975,11 +975,15 @@ fn run_consumer(
 
         // ===== Partial/Final: 处理识别结果 =====
         while let Ok(recognition) = recognition_rx.try_recv() {
+            // This counter tracks real in-flight work across recording sessions.
+            active_recognition_threads = active_recognition_threads.saturating_sub(1);
+
             if recognition.session_id != recognition_session_id {
                 log::debug!(
-                    "[Queue] Ignoring stale recognition result: result_session={}, current_session={}",
+                    "[Queue] Ignoring stale recognition result: result_session={}, current_session={}, active_threads={}",
                     recognition.session_id,
-                    recognition_session_id
+                    recognition_session_id,
+                    active_recognition_threads
                 );
                 continue;
             }
@@ -1031,7 +1035,6 @@ fn run_consumer(
                     });
                 }
             }
-            active_recognition_threads = active_recognition_threads.saturating_sub(1);
             log::debug!("[Queue] 任务结束, active_threads={}", active_recognition_threads);
         }
 
@@ -1080,7 +1083,7 @@ fn run_consumer(
                     speech_start_sample = 0;
                     total_samples_processed = 0;
                     speech_started = false;
-                    active_recognition_threads = 0;
+                    // Keep in-flight worker count across sessions; stale tasks still consume the single worker until they actually finish.
                     pending_queue.clear();
 
                     // === 模型能力检测 ===
@@ -1330,11 +1333,14 @@ fn run_consumer(
 
                             // 处理已完成的识别结果
                             while let Ok(recognition) = recognition_rx.try_recv() {
+                                active_recognition_threads = active_recognition_threads.saturating_sub(1);
+
                                 if recognition.session_id != recognition_session_id {
                                     log::debug!(
-                                        "[Stop] Ignoring stale recognition result: result_session={}, current_session={}",
+                                        "[Stop] Ignoring stale recognition result: result_session={}, current_session={}, active_threads={}",
                                         recognition.session_id,
-                                        recognition_session_id
+                                        recognition_session_id,
+                                        active_recognition_threads
                                     );
                                     continue;
                                 }
@@ -1377,7 +1383,6 @@ fn run_consumer(
                                         }
                                     }
                                 }
-                                active_recognition_threads = active_recognition_threads.saturating_sub(1);
                             }
 
                             // 检查是否所有任务都完成：队列为空 且 没有活跃线程
@@ -1496,7 +1501,7 @@ fn run_consumer(
                     speech_start_sample = 0;
                     total_samples_processed = 0;
                     speech_started = false;
-                    active_recognition_threads = 0;
+                    // Keep in-flight worker count across sessions; stale tasks still consume the single worker until they actually finish.
                     pending_queue.clear();
 
                     // Reset VAD status
