@@ -326,7 +326,15 @@ async fn run_worker(
                     if !tail.is_empty() {
                         send_audio_append(ws, &tail).await?;
                     }
-                    commit_and_wait(ws, Duration::from_secs(api.timeout_secs.max(10))).await
+                    let transcript =
+                        commit_and_wait(ws, Duration::from_secs(api.timeout_secs.max(10))).await?;
+                    if crate::commands::transcribe::contains_unexpected_script(&transcript) {
+                        return Err(
+                            "Realtime ASR returned text outside the configured Chinese/English scripts"
+                                .to_string(),
+                        );
+                    }
+                    Ok(transcript)
                 }
                 .await;
 
