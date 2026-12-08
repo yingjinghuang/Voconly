@@ -1238,3 +1238,48 @@ pub async fn transcribe_audio_streaming(
 
     Ok(response)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dictionary::DictionaryEntry;
+
+    #[test]
+    fn test_tail_context_keeps_recent_text() {
+        assert_eq!(tail_context("  hello   world  ", 20).as_deref(), Some("hello world"));
+        assert_eq!(tail_context("abcdef", 3).as_deref(), Some("def"));
+        assert_eq!(tail_context("   ", 10), None);
+    }
+
+    #[test]
+    fn test_unexpected_script_guard() {
+        assert!(!contains_unexpected_script("我和 Jano discussed GeoAI 2.0."));
+        assert!(contains_unexpected_script("갑자기 한글"));
+        assert!(contains_unexpected_script("カタカナ"));
+    }
+
+    #[test]
+    fn test_gpt_prompt_contains_pronunciation_and_context() {
+        let dictionary = UserDictionary {
+            enabled: true,
+            entries: vec![DictionaryEntry {
+                word: "Jano".to_string(),
+                aliases: vec!["亚诺".to_string(), "雅诺".to_string()],
+            }],
+            threshold: 0.13,
+            raw_text: None,
+        };
+
+        let prompt = build_gpt_transcribe_prompt(
+            &dictionary,
+            false,
+            Some("上一段我刚才和 Jano 讨论了项目。"),
+        );
+
+        assert!(prompt.contains("Jano"));
+        assert!(prompt.contains("亚诺"));
+        assert!(prompt.contains("上一段"));
+        assert!(prompt.contains("不要重复输出"));
+    }
+}
