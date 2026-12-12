@@ -520,27 +520,40 @@ export async function startVadRecording(sceneId?: string): Promise<boolean> {
   const startTime = performance.now();
   console.log(`[TIMING] [Audio] startVadRecording() 入口 - at: ${Date.now()}ms (from start: 0ms)`);
 
-  try {
-    console.log(`[TIMING] [Audio] invoke('start_vad_recording') 调用前 - elapsed: ${performance.now() - startTime}ms`);
-    const invokeStart = performance.now();
-    await invoke('start_vad_recording', { sceneId });
-    const invokeEnd = performance.now();
-    console.log(`[TIMING] [Audio] invoke('start_vad_recording') 调用后 - elapsed: ${performance.now() - startTime}ms (invoke耗时: ${invokeEnd - invokeStart}ms)`);
-    return true;
-  } catch (error) {
-    // The Rust backend now discards a poisoned capture after a failed start.
-    // Retry once in the same shortcut action so a transient/stale worker can
-    // recover without making the user close and reopen Voconly.
-    log.warn(`First VAD recording start failed, retrying once with a fresh capture: ${error}`);
+  const retryDelaysMs = [0, 150, 500];
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt < retryDelaysMs.length; attempt += 1) {
+    const delayMs = retryDelaysMs[attempt];
+    if (delayMs > 0) {
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+    }
+
     try {
+      console.log(
+        `[TIMING] [Audio] invoke('start_vad_recording') attempt=${attempt + 1} 调用前 - elapsed: ${performance.now() - startTime}ms`,
+      );
+      const invokeStart = performance.now();
       await invoke('start_vad_recording', { sceneId });
-      log.info('VAD recording recovered successfully on retry');
+      const invokeEnd = performance.now();
+      console.log(
+        `[TIMING] [Audio] invoke('start_vad_recording') attempt=${attempt + 1} 调用后 - elapsed: ${performance.now() - startTime}ms (invoke耗时: ${invokeEnd - invokeStart}ms)`,
+      );
+      if (attempt > 0) {
+        log.info(`VAD recording recovered successfully on attempt ${attempt + 1}`);
+      }
       return true;
-    } catch (retryError) {
-      log.error(`Failed to start VAD recording after retry: ${retryError}`);
-      return false;
+    } catch (error) {
+      lastError = error;
+      log.warn(
+        `VAD recording start attempt ${attempt + 1}/${retryDelaysMs.length} failed: ${error}`,
+      );
     }
   }
+
+  const message = lastError instanceof Error ? lastError.message : String(lastError);
+  log.error(`Failed to start VAD recording after ${retryDelaysMs.length} attempts: ${message}`);
+  throw new Error(message || 'Failed to start VAD recording');
 }
 
 /**
