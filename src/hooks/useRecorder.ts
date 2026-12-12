@@ -112,6 +112,7 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
           return false;
         }
 
+        statusRef.current = 'recording';
         setStatus('recording');
         log.debug('Recording started successfully');
         onRecordingStartedRef.current?.();
@@ -142,6 +143,7 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
           return false;
         }
 
+        statusRef.current = 'recording';
         setStatus('recording');
         log.debug('Calling onRecordingStarted callback');
         onRecordingStartedRef.current?.();
@@ -179,6 +181,7 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
 
         // In VAD mode, audio is already processed during recording via streaming transcription
         // No need to read file or create blob
+        statusRef.current = 'idle';
         setStatus('idle');
         onRecordingStoppedRef.current?.(null);  // Pass null - audio already processed
         return null;
@@ -203,6 +206,7 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
           log.debug('onError callback completed');
         }
 
+        statusRef.current = 'idle';
         setStatus('idle');
         return audioData;
       }
@@ -211,6 +215,7 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
       log.error(`Error in stop(): ${errorMessage}`);
       setError(errorMessage);
       onErrorRef.current?.(errorMessage);
+      statusRef.current = 'idle';
       setStatus('idle');
       return null;
     }
@@ -219,6 +224,7 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
   // Cancel recording - reset state without triggering callbacks
   const cancel = useCallback((): void => {
     log.debug('cancel() called, resetting recorder state');
+    statusRef.current = 'idle';
     setStatus('idle');
     setError(null);
     // Don't trigger any callbacks - just reset state
