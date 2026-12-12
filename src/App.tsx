@@ -965,6 +965,12 @@ function App() {
     onError: (error) => {
       log.error(`Recorder error: ${error}`);
       hideFloatPanelStatus('recorder-error');
+      const detail = error.length > 260 ? `${error.slice(0, 260)}…` : error;
+      showToast({
+        type: 'error',
+        title: t('toast.recordingStartFailed'),
+        description: detail,
+      });
     },
   });
 
