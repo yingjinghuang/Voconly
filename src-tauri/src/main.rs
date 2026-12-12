@@ -1508,50 +1508,62 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
     let mut capture_guard = state.audio_capture.lock().map_err(|e| e.to_string())?;
     info!("[TIMING] [Main] 获取/创建 AudioCapture 前 - elapsed: {}ms", start_time.elapsed().as_millis());
 
-    let capture = match capture_guard.as_mut() {
-        Some(c) => c,
-        None => {
-            // Create new capture instance
-            let new_capture = AudioCapture::new(app.clone(), vad_model_path.to_str().unwrap())
-                .map_err(|e| format!("Failed to create AudioCapture: {}", e))?;
-            *capture_guard = Some(new_capture);
-            capture_guard.as_mut().unwrap()
+    // Keep the whole open/configure/start sequence inside a Result-producing scope.
+    // If any step fails, the capture is force-closed and discarded so the next
+    // shortcut press gets a fresh worker instead of reusing a poisoned session.
+    let start_result: Result<(), String> = (|| {
+        let capture = match capture_guard.as_mut() {
+            Some(c) => c,
+            None => {
+                let new_capture = AudioCapture::new(app.clone(), vad_model_path.to_str().unwrap())
+                    .map_err(|e| format!("Failed to create AudioCapture: {}", e))?;
+                *capture_guard = Some(new_capture);
+                capture_guard.as_mut().unwrap()
+            }
+        };
+        info!("[TIMING] [Main] 获取/创建 AudioCapture 后 - elapsed: {}ms", start_time.elapsed().as_millis());
+
+        // 【新设计】发送麦克风初始化事件，让前端显示红灯 + 灰色波浪
+        if let Err(e) = app.emit("microphone-initializing", ()) {
+            warn!("[TIMING] Failed to emit microphone-initializing event: {}", e);
+        } else {
+            info!("[TIMING] Emitted microphone-initializing event");
         }
-    };
-    info!("[TIMING] [Main] 获取/创建 AudioCapture 后 - elapsed: {}ms", start_time.elapsed().as_millis());
 
-    // 【新设计】发送麦克风初始化事件，让前端显示红灯 + 灰色波浪
-    if let Err(e) = app.emit("microphone-initializing", ()) {
-        warn!("[TIMING] Failed to emit microphone-initializing event: {}", e);
-    } else {
-        info!("[TIMING] Emitted microphone-initializing event");
-    }
-
-    // Open microphone if not already open
-    let open_start = std::time::Instant::now();
-    info!("[TIMING] [Main] 调用 capture.open() 前 - elapsed: {}ms", start_time.elapsed().as_millis());
-    if let Err(e) = capture.open() {
-        // 清空半初始化的 capture 实例，下次会重新创建
-        // 场景：麦克风被拔掉后，旧的 capture 实例指向已断开的设备，即使重新插上也无法使用
-        *capture_guard = None;
-        return Err(format!("Failed to open microphone: {}", e));
-    }
-    info!("[TIMING] [Main] 调用 capture.open() 后 - elapsed: {}ms (open耗时: {}ms)", start_time.elapsed().as_millis(), open_start.elapsed().as_millis());
-
-    // Apply streaming mode setting
-    if streaming_enabled {
+        let open_start = std::time::Instant::now();
+        info!("[TIMING] [Main] 调用 capture.open() 前 - elapsed: {}ms", start_time.elapsed().as_millis());
         capture
-            .set_streaming_mode(true)
-            .map_err(|e| format!("Failed to set streaming mode: {}", e))?;
-    }
+            .open()
+            .map_err(|e| format!("Failed to open microphone: {}", e))?;
+        info!("[TIMING] [Main] 调用 capture.open() 后 - elapsed: {}ms (open耗时: {}ms)", start_time.elapsed().as_millis(), open_start.elapsed().as_millis());
 
-    // Start recording
-    let record_start = std::time::Instant::now();
-    info!("[TIMING] [Main] 调用 capture.start() 前 - elapsed: {}ms", start_time.elapsed().as_millis());
-    capture
-        .start(&scene_id)
-        .map_err(|e| format!("Failed to start recording: {}", e))?;
-    info!("[TIMING] [Main] 调用 capture.start() 后 - elapsed: {}ms (start耗时: {}ms)", start_time.elapsed().as_millis(), record_start.elapsed().as_millis());
+        if streaming_enabled {
+            capture
+                .set_streaming_mode(true)
+                .map_err(|e| format!("Failed to set streaming mode: {}", e))?;
+        }
+
+        let record_start = std::time::Instant::now();
+        info!("[TIMING] [Main] 调用 capture.start() 前 - elapsed: {}ms", start_time.elapsed().as_millis());
+        capture
+            .start(&scene_id)
+            .map_err(|e| format!("Failed to start recording: {}", e))?;
+        info!("[TIMING] [Main] 调用 capture.start() 后 - elapsed: {}ms (start耗时: {}ms)", start_time.elapsed().as_millis(), record_start.elapsed().as_millis());
+        Ok(())
+    })();
+
+    if let Err(error) = start_result {
+        warn!("[Capture] Recording start failed; resetting audio capture for self-recovery: {}", error);
+        if let Some(capture) = capture_guard.as_mut() {
+            let _ = capture.cancel();
+            let _ = capture.close();
+        }
+        *capture_guard = None;
+        if let Ok(mut is_recording_guard) = state.is_recording.lock() {
+            *is_recording_guard = false;
+        }
+        return Err(error);
+    }
 
     // Set is_recording flag to true
     {
@@ -1653,13 +1665,45 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
 
     let mut capture_guard = state.audio_capture.lock().map_err(|e| e.to_string())?;
 
-    let capture = capture_guard.as_mut().ok_or("No active recording")?;
+    // Stop and close are intentionally handled without early `?` returns.
+    // A failed stop used to leave the worker/capture and is_recording flag stale,
+    // which made every later shortcut start fail until the whole app restarted.
+    let (samples_result, close_result) = {
+        let capture = capture_guard.as_mut().ok_or("No active recording")?;
 
-    // Stop recording
-    info!("[Capture] Calling capture.stop()...");
-    let samples = capture
-        .stop()
-        .map_err(|e| format!("Failed to stop recording: {}", e))?;
+        info!("[Capture] Calling capture.stop()...");
+        let samples_result = capture
+            .stop()
+            .map_err(|e| format!("Failed to stop recording: {}", e));
+
+        // Even when stop fails, make a best-effort attempt to cancel/close the worker.
+        if samples_result.is_err() {
+            let _ = capture.cancel();
+        }
+        let close_result = capture
+            .close()
+            .map_err(|e| format!("Failed to close microphone: {}", e));
+
+        (samples_result, close_result)
+    };
+
+    // The logical recording state must be cleared regardless of backend errors.
+    {
+        let mut is_recording_guard = state.is_recording.lock().map_err(|e| e.to_string())?;
+        *is_recording_guard = false;
+    }
+    info!("[Capture] is_recording flag set to false");
+
+    // If stop or close failed, discard the capture so a later start creates a
+    // completely fresh audio worker. Preserve the loaded capture only on success.
+    if samples_result.is_err() || close_result.is_err() {
+        warn!("[Capture] Stop/close failed; discarding audio capture for self-recovery");
+        *capture_guard = None;
+    }
+
+    let samples = samples_result?;
+    close_result?;
+    info!("[Capture] Microphone stream closed");
     info!(
         "[Capture] capture.stop() returned {} samples",
         samples.len()
@@ -1672,19 +1716,6 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
         "[Capture] Audio stats: {:.2}s duration, ~{} MB memory",
         duration_secs, memory_mb
     );
-
-    // Close microphone stream to release the device
-    capture
-        .close()
-        .map_err(|e| format!("Failed to close microphone: {}", e))?;
-    info!("[Capture] Microphone stream closed");
-
-    // Set is_recording flag to false
-    {
-        let mut is_recording_guard = state.is_recording.lock().map_err(|e| e.to_string())?;
-        *is_recording_guard = false;
-    }
-    info!("[Capture] is_recording flag set to false");
 
     // 流式模式下音频已通过流式转录处理
     if is_streaming_mode {
