@@ -20,8 +20,16 @@ use std::path::PathBuf;
 // 常量定义
 // ============================================================================
 
-/// Maximum time to wait for audio chunks before considering the stream dead
-const MAX_RECV_TIMEOUT_MS: u64 = 5000;
+/// Maximum time to wait for audio chunks before considering the stream dead.
+/// A healthy CPAL input stream delivers callbacks every few milliseconds, so a
+/// multi-second gap means the Windows audio stream is no longer usable.
+const MAX_RECV_TIMEOUT_MS: u64 = 2000;
+
+/// Maximum time to wait for the worker to acknowledge a recording start.
+/// Sending a command into the channel is not sufficient: the worker may have
+/// died between open() and start(). Requiring an acknowledgement prevents a
+/// false-positive "recording started" state in the frontend.
+const START_ACK_TIMEOUT_MS: u64 = 2500;
 
 /// Default/local soft threshold: after this duration, VAD becomes more sensitive.
 /// API transcription overrides this with a longer threshold to preserve context.
@@ -240,7 +248,10 @@ fn samples_to_ms(samples: usize) -> u64 {
 
 /// Internal command for the audio worker thread
 enum Cmd {
-    Start(String), // scene_id
+    Start(
+        String,
+        mpsc::SyncSender<std::result::Result<(), String>>,
+    ), // scene_id + acknowledgement
     Stop(mpsc::Sender<Vec<f32>>),
     Cancel,
     Shutdown,
@@ -303,9 +314,23 @@ impl AudioCapture {
         let start_time = std::time::Instant::now();
         log::info!("[TIMING] [Capture] AudioCapture::open() 入口 - at: {}ms (from start: 0ms)", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
 
+        // A JoinHandle can remain present after the worker thread has already
+        // exited (for example after a Windows audio-device interruption). Treat
+        // that as closed and rebuild the stream instead of reusing a zombie
+        // capture.
+        let worker_finished = self
+            .worker_handle
+            .as_ref()
+            .map(|handle| handle.is_finished())
+            .unwrap_or(false);
+        if worker_finished {
+            log::warn!("[Capture] Audio worker already exited; recycling capture before open()");
+            self.close()?;
+        }
+
         if self.worker_handle.is_some() {
             log::info!("[TIMING] [Capture] open() 已打开，跳过 - elapsed: 0ms");
-            return Ok(()); // Already open
+            return Ok(()); // Already open and worker is alive
         }
 
         let (sample_tx, sample_rx) = mpsc::channel::<AudioChunk>();
@@ -421,9 +446,27 @@ impl AudioCapture {
             .cmd_tx
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Audio capture worker is not available"))?;
-        tx.send(Cmd::Start(scene_id.to_string()))?;
-        log::info!("[TIMING] [Capture] AudioCapture::start() 完成 - elapsed: {}ms", start_time.elapsed().as_millis());
-        Ok(())
+
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        tx.send(Cmd::Start(scene_id.to_string(), reply_tx))?;
+
+        match reply_rx.recv_timeout(Duration::from_millis(START_ACK_TIMEOUT_MS)) {
+            Ok(Ok(())) => {
+                log::info!(
+                    "[TIMING] [Capture] AudioCapture::start() worker acknowledged - elapsed: {}ms",
+                    start_time.elapsed().as_millis()
+                );
+                Ok(())
+            }
+            Ok(Err(message)) => Err(anyhow::anyhow!(message)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(anyhow::anyhow!(
+                "Audio worker did not acknowledge recording start within {}ms",
+                START_ACK_TIMEOUT_MS
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(anyhow::anyhow!(
+                "Audio worker exited before acknowledging recording start"
+            )),
+        }
     }
 
     /// Stop recording and return the captured audio samples
@@ -459,7 +502,10 @@ impl AudioCapture {
 
     /// Check if microphone is open and ready
     pub fn is_open(&self) -> bool {
-        self.worker_handle.is_some()
+        self.worker_handle
+            .as_ref()
+            .map(|handle| !handle.is_finished())
+            .unwrap_or(false)
     }
 
     /// Set streaming transcription mode
@@ -1104,7 +1150,7 @@ fn run_consumer(
         // Check for commands
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
-                Cmd::Start(scene_id) => {
+                Cmd::Start(scene_id, start_reply) => {
                     recognition_session_id = recognition_session_id.wrapping_add(1);
                     rolling_asr_context.clear();
                     current_soft_threshold_secs = SOFT_THRESHOLD_SECS;
@@ -1214,6 +1260,9 @@ fn run_consumer(
                                             } else {
                                                 log::error!("[Capture] AppServices not available for streaming");
                                                 use_streaming_channel = false;
+                                                let _ = start_reply.send(Err(
+                                                    "AppServices not available while starting streaming capture".to_string(),
+                                                ));
                                                 continue;
                                             }
                                         };
@@ -1257,6 +1306,7 @@ fn run_consumer(
 
                     log::info!("[Capture] Recording started (streaming_mode: {}, use_streaming_channel: {}, scene: {})",
                         streaming_mode, use_streaming_channel, current_scene_id);
+                    let _ = start_reply.send(Ok(()));
                 }
                 Cmd::Stop(reply_tx) => {
                     recording = false;
