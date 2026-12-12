@@ -269,6 +269,9 @@ pub struct AudioCapture {
     device: Option<Device>,
     cmd_tx: Option<mpsc::Sender<Cmd>>,
     worker_handle: Option<std::thread::JoinHandle<()>>,
+    /// Tracks the underlying CPAL input stream health independently from the worker thread.
+    /// Windows audio-device interruptions can kill the stream while leaving the consumer alive.
+    stream_healthy: Arc<AtomicBool>,
     vad: Option<Arc<Mutex<Box<dyn VoiceActivityDetector>>>>,
     app_handle: AppHandle,
 }
@@ -304,6 +307,7 @@ impl AudioCapture {
             device: None,
             cmd_tx: None,
             worker_handle: None,
+            stream_healthy: Arc::new(AtomicBool::new(false)),
             vad: Some(Arc::new(Mutex::new(Box::new(smoothed_vad)))),
             app_handle,
         })
@@ -323,14 +327,20 @@ impl AudioCapture {
             .as_ref()
             .map(|handle| handle.is_finished())
             .unwrap_or(false);
-        if worker_finished {
-            log::warn!("[Capture] Audio worker already exited; recycling capture before open()");
+        let stream_unhealthy = self.worker_handle.is_some()
+            && !self.stream_healthy.load(Ordering::Acquire);
+        if worker_finished || stream_unhealthy {
+            log::warn!(
+                "[Capture] Recycling stale capture before open(): worker_finished={}, stream_healthy={}",
+                worker_finished,
+                self.stream_healthy.load(Ordering::Acquire)
+            );
             self.close()?;
         }
 
         if self.worker_handle.is_some() {
-            log::info!("[TIMING] [Capture] open() 已打开，跳过 - elapsed: 0ms");
-            return Ok(()); // Already open and worker is alive
+            log::info!("[TIMING] [Capture] open() 已打开且音频流健康，跳过 - elapsed: 0ms");
+            return Ok(());
         }
 
         let (sample_tx, sample_rx) = mpsc::channel::<AudioChunk>();
@@ -346,6 +356,8 @@ impl AudioCapture {
         let thread_device = device.clone();
         let vad = self.vad.clone();
         let app_handle = self.app_handle.clone();
+        let stream_healthy = self.stream_healthy.clone();
+        stream_healthy.store(false, Ordering::Release);
 
         let worker = std::thread::spawn(move || {
             let stop_flag = Arc::new(AtomicBool::new(false));
@@ -373,6 +385,7 @@ impl AudioCapture {
                         sample_tx.clone(),
                         channels,
                         stop_flag_for_stream.clone(),
+                        stream_healthy.clone(),
                     )
                     .map_err(|e| format!("Failed to build input stream: {e}"))?,
                     cpal::SampleFormat::I32 => AudioCapture::build_stream::<i32>(
@@ -381,6 +394,7 @@ impl AudioCapture {
                         sample_tx.clone(),
                         channels,
                         stop_flag_for_stream.clone(),
+                        stream_healthy.clone(),
                     )
                     .map_err(|e| format!("Failed to build input stream: {e}"))?,
                     cpal::SampleFormat::F32 => AudioCapture::build_stream::<f32>(
@@ -389,6 +403,7 @@ impl AudioCapture {
                         sample_tx.clone(),
                         channels,
                         stop_flag_for_stream.clone(),
+                        stream_healthy.clone(),
                     )
                     .map_err(|e| format!("Failed to build input stream: {e}"))?,
                     sample_format => {
@@ -399,6 +414,7 @@ impl AudioCapture {
                 stream
                     .play()
                     .map_err(|e| format!("Failed to start microphone stream: {e}"))?;
+                stream_healthy.store(true, Ordering::Release);
 
                 Ok((stream, sample_rate))
             })();
@@ -407,9 +423,11 @@ impl AudioCapture {
                 Ok((stream, sample_rate)) => {
                     let _ = init_tx.send(Ok(()));
                     run_consumer(sample_rate, vad, sample_rx, cmd_rx, app_handle, stop_flag);
+                    stream_healthy.store(false, Ordering::Release);
                     drop(stream);
                 }
                 Err(error_message) => {
+                    stream_healthy.store(false, Ordering::Release);
                     log::error!("{error_message}");
                     let _ = init_tx.send(Err(error_message));
                 }
@@ -440,6 +458,11 @@ impl AudioCapture {
     /// Start recording with scene_id
     pub fn start(&self, scene_id: &str) -> Result<()> {
         let start_time = std::time::Instant::now();
+        if !self.stream_healthy.load(Ordering::Acquire) {
+            return Err(anyhow::anyhow!(
+                "Microphone stream is unhealthy; capture must be reopened"
+            ));
+        }
         log::info!("[TIMING] [Capture] AudioCapture::start() 入口 - at: {}ms (from start: 0ms)", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
 
         let tx = self
@@ -496,6 +519,7 @@ impl AudioCapture {
         if let Some(h) = self.worker_handle.take() {
             let _ = h.join();
         }
+        self.stream_healthy.store(false, Ordering::Release);
         self.device = None;
         Ok(())
     }
@@ -506,6 +530,7 @@ impl AudioCapture {
             .as_ref()
             .map(|handle| !handle.is_finished())
             .unwrap_or(false)
+            && self.stream_healthy.load(Ordering::Acquire)
     }
 
     /// Set streaming transcription mode
@@ -524,6 +549,7 @@ impl AudioCapture {
         sample_tx: mpsc::Sender<AudioChunk>,
         channels: usize,
         stop_flag: Arc<AtomicBool>,
+        stream_healthy: Arc<AtomicBool>,
     ) -> Result<cpal::Stream, cpal::BuildStreamError>
     where
         T: Sample + SizedSample + Send + 'static,
@@ -573,7 +599,10 @@ impl AudioCapture {
             .build_input_stream(
                 &config.clone().into(),
                 stream_cb,
-                |err| log::error!("Stream error: {}", err),
+                move |err| {
+                    stream_healthy.store(false, Ordering::Release);
+                    log::error!("Stream error: {}; marking microphone stream unhealthy", err);
+                },
                 None,
             )
             .map_err(Into::into)
