@@ -528,8 +528,18 @@ export async function startVadRecording(sceneId?: string): Promise<boolean> {
     console.log(`[TIMING] [Audio] invoke('start_vad_recording') 调用后 - elapsed: ${performance.now() - startTime}ms (invoke耗时: ${invokeEnd - invokeStart}ms)`);
     return true;
   } catch (error) {
-    log.error(`Failed to start VAD recording: ${error}`);
-    return false;
+    // The Rust backend now discards a poisoned capture after a failed start.
+    // Retry once in the same shortcut action so a transient/stale worker can
+    // recover without making the user close and reopen Voconly.
+    log.warn(`First VAD recording start failed, retrying once with a fresh capture: ${error}`);
+    try {
+      await invoke('start_vad_recording', { sceneId });
+      log.info('VAD recording recovered successfully on retry');
+      return true;
+    } catch (retryError) {
+      log.error(`Failed to start VAD recording after retry: ${retryError}`);
+      return false;
+    }
   }
 }
 

@@ -417,9 +417,11 @@ impl AudioCapture {
         let start_time = std::time::Instant::now();
         log::info!("[TIMING] [Capture] AudioCapture::start() 入口 - at: {}ms (from start: 0ms)", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
 
-        if let Some(tx) = &self.cmd_tx {
-            tx.send(Cmd::Start(scene_id.to_string()))?;
-        }
+        let tx = self
+            .cmd_tx
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Audio capture worker is not available"))?;
+        tx.send(Cmd::Start(scene_id.to_string()))?;
         log::info!("[TIMING] [Capture] AudioCapture::start() 完成 - elapsed: {}ms", start_time.elapsed().as_millis());
         Ok(())
     }
@@ -427,9 +429,11 @@ impl AudioCapture {
     /// Stop recording and return the captured audio samples
     pub fn stop(&self) -> Result<Vec<f32>> {
         let (resp_tx, resp_rx) = mpsc::channel();
-        if let Some(tx) = &self.cmd_tx {
-            tx.send(Cmd::Stop(resp_tx))?;
-        }
+        let tx = self
+            .cmd_tx
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Audio capture worker is not available"))?;
+        tx.send(Cmd::Stop(resp_tx))?;
         Ok(resp_rx.recv()?)
     }
 
@@ -460,9 +464,11 @@ impl AudioCapture {
 
     /// Set streaming transcription mode
     pub fn set_streaming_mode(&self, enabled: bool) -> Result<()> {
-        if let Some(tx) = &self.cmd_tx {
-            tx.send(Cmd::SetStreamingMode(enabled))?;
-        }
+        let tx = self
+            .cmd_tx
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Audio capture worker is not available"))?;
+        tx.send(Cmd::SetStreamingMode(enabled))?;
         Ok(())
     }
 
