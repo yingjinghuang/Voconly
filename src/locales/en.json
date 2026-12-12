@@ -471,7 +471,8 @@
     "residentModeDisabled": "Resident mode disabled",
     "modelNotInMemory": "Model not in memory",
     "modelNotLoaded": "{{name}} is not currently loaded in memory",
-    "modelDownloading": "\"{{name}}\" is downloading, please try again later"
+    "modelDownloading": "\"{{name}}\" is downloading, please try again later",
+    "recordingStartFailed": "Recording could not start"
   },
   "common": {
     "loading": "Loading...",
