@@ -18,7 +18,7 @@ interface HomePanelV2Props {
   // knowledge. They are intentionally unused in the Personal cloud-only home.
   modelQuantPrefs?: Record<string, string>;
   downloadStates?: Record<string, unknown>;
-  onDownload?: (model: unknown) => void;
+  onDownload?: (model: any) => void;
   onDownloadCancel?: (modelId: string) => void;
   onGlobalModelConfigChange?: (config: GlobalModelConfig) => void;
   tryRegisterShortcut?: (shortcut: string, sceneId: string) => Promise<{ success: boolean; errorType?: string; error?: string }>;
