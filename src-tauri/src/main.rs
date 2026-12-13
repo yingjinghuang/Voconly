@@ -47,6 +47,7 @@ mod dictionary;
 mod history;
 mod llm;
 mod log_settings;
+#[cfg(feature = "local-asr")]
 mod model_manager;
 mod paths;
 mod performance;
@@ -62,10 +63,6 @@ use history::{
     get_history_count, load_history, load_history_paged, rebuild_stats, save_history, search_history,
 };
 use paths::resolve_resource_path;
-use utils::downloader::{
-    cancel_model_download, check_model_exists_cmd, download_model_from_url, download_model_with_source,
-    get_downloading_model_ids, get_model_storage_path_cmd, invalidate_asr_models_cache,
-};
 
 
 // Store registered shortcuts and debounce times
@@ -2229,16 +2226,7 @@ fn main() {
             commands::transcribe::transcribe_audio_streaming,
             commands::transcribe::cleanup_all_resources,
             commands::transcribe::get_audio_duration,
-            commands::model::load_model_by_id,
-            commands::model::unload_model,
-            commands::model::switch_asr_model,
-            commands::model::is_model_loaded,
-            commands::model::scan_asr_models,
-            commands::model::get_asr_model_list,
             // Custom ASR model directory commands
-            commands::model::get_custom_asr_model_dirs,
-            commands::model::add_custom_asr_model_dir,
-            commands::model::remove_custom_asr_model_dir,
             // LLM commands
             commands::llm::llm_health_check,
             commands::llm::llm_list_models,
@@ -2261,14 +2249,6 @@ fn main() {
             commands::llm::get_cached_provider_models,
             commands::llm::refresh_provider_models,
             // New download commands
-            download_model_with_source,
-            download_model_from_url,
-            get_model_storage_path_cmd,
-            check_model_exists_cmd,
-            invalidate_asr_models_cache,
-            cancel_model_download,
-            get_downloading_model_ids,
-            open_model_folder,
             // Performance tracking commands
             commands::performance::record_performance,
             commands::performance::estimate_transcribe_time,
@@ -2523,28 +2503,7 @@ fn main() {
                         "quit" => {
                             info!("Quit requested from tray menu");
 
-                            // 显式清理 ModelManager（释放模型资源）
-                            if let Some(state) = app.try_state::<AppServices>() {
-                                if let Ok(mut mgr_guard) = state.model_manager.lock() {
-                                    if let Some(mgr) = mgr_guard.take() {
-                                        info!("[Quit] 清理 ModelManager...");
-                                        drop(mgr); // 触发所有 LoadedModel.drop -> SpeechBackend 资源释放
-                                        info!("[Quit] ModelManager 已清理");
-                                    }
-                                }
-                            }
-
-                            // 【macOS Metal 修复】等待 GPU 操作完成
-                            // Metal 的 ResidencySet 需要等待所有 GPU 操作完成才能正确销毁
-                            // 否则在退出时会触发断言错误：GGML_ASSERT([rsets->data count] == 0)
-                            #[cfg(target_os = "macos")]
-                            {
-                                info!("[Quit] 等待 Metal 资源同步...");
-                                std::thread::sleep(std::time::Duration::from_millis(100));
-                                info!("[Quit] Metal 资源同步完成");
-                            }
-
-                            info!("[Quit] 所有资源清理完成，退出应用");
+                            info!("[Quit] Personal cloud-only build has no local ASR/GPU resources to clean up");
                             app.exit(0);
                         }
                         _ => {}
@@ -2672,43 +2631,8 @@ fn main() {
                     );
                 }
 
-                // 1. 初始化 GPU 加速器
-                // Initialize transcribe-cpp backend (for GGUF ASR models like Qwen3-ASR)
-                // This loads Vulkan/Metal/CUDA backend modules before any model load
-                let transcribe_cpp_start = Instant::now();
-                crate::backends::transcribe_cpp::init_transcribe_cpp_backend();
-                info!(
-                    "[AsyncInit] TranscribeCpp 后端初始化完成, 耗时: {}ms",
-                    transcribe_cpp_start.elapsed().as_millis()
-                );
-
-                // 2. 获取 AppServices 并执行预加载
-                let preload_start = Instant::now();
-                if let Some(state) = app_for_preload.try_state::<AppServices>() {
-                    if let Ok(mut mgr_guard) = state.model_manager.lock() {
-                        if let Some(mgr) = mgr_guard.as_mut() {
-                            info!("[AsyncInit] 开始预加载常驻模型...");
-                            // 传入 app_handle 以发送加载事件
-                            match mgr.preload_always_models(Some(app_for_preload.clone())) {
-                                Ok(model_id) => {
-                                    if !model_id.is_empty() {
-                                        info!("[AsyncInit] 预加载成功: {}", model_id);
-                                    }
-                                }
-                                Err(e) => {
-                                    warn!("[AsyncInit] 预加载失败: {}", e);
-                                }
-                            }
-                            info!(
-                                "[AsyncInit] 预加载完成, 耗时: {}ms",
-                                preload_start.elapsed().as_millis()
-                            );
-
-                            // 通知前端预加载完成
-                            let _ = app_for_preload.emit("models-preloaded", ());
-                        }
-                    }
-                }
+                // Personal build: no local ASR/GPU initialization or model preload.
+                info!("[AsyncInit] Cloud-only startup: VAD ready; skipping local ASR/GPU preload");
 
                 info!(
                     "[AsyncInit] ===== 后台初始化线程完成, 总耗时: {}ms =====",
@@ -2720,89 +2644,7 @@ fn main() {
                 preload_thread_start.elapsed().as_millis()
             );
 
-            // ===== 启动 ASR 模型闲置检测定时器 =====
-            // 每分钟检查一次闲置模型
-            let app_for_idle = app.handle().clone();
-            std::thread::spawn(move || {
-                debug!("[IdleChecker] ASR 模型闲置检测定时器启动");
-                loop {
-                    // 每分钟检查一次
-                    std::thread::sleep(std::time::Duration::from_secs(60));
-
-                    // 获取闲置超时配置和模型状态
-                    let (idle_timeout_secs, loaded_count, idle_info) = {
-                        if let Some(state) = app_for_idle.try_state::<AppServices>() {
-                            let config_val = if let Ok(config) = state.config.lock() {
-                                config.asr_idle_timeout_seconds
-                            } else {
-                                continue
-                            };
-
-                            // 获取模型状态
-                            let (count, info) = if let Ok(mgr_guard) = state.model_manager.lock() {
-                                if let Some(mgr) = mgr_guard.as_ref() {
-                                    let models = mgr.get_loaded_models();
-                                    let info: Vec<(String, u64)> = models.iter()
-                                        .map(|m| (m.model_id.clone(), m.last_used_secs))
-                                        .collect();
-                                    (models.len(), info)
-                                } else {
-                                    (0, Vec::new())
-                                }
-                            } else {
-                                (0, Vec::new())
-                            };
-
-                            (config_val, count, info)
-                        } else {
-                            continue
-                        }
-                    };
-
-                    // 打印检查信息
-                    debug!(
-                        "[IdleChecker] ⏱️ 配置超时: {}秒 ({}分钟), 已加载模型: {}, 状态: {:?}",
-                        idle_timeout_secs,
-                        idle_timeout_secs / 60,
-                        loaded_count,
-                        idle_info
-                    );
-
-                    // 0 表示禁用自动清理
-                    if idle_timeout_secs == 0 {
-                        debug!("[IdleChecker] 自动清理已禁用，跳过");
-                        continue;
-                    }
-
-                    // 执行闲置清理并获取被卸载的模型列表
-                    let unloaded_models = if let Some(state) = app_for_idle.try_state::<AppServices>() {
-                        if let Ok(mut mgr_guard) = state.model_manager.lock() {
-                            if let Some(mgr) = mgr_guard.as_mut() {
-                                mgr.cleanup_idle_models(idle_timeout_secs)
-                            } else {
-                                Vec::new()
-                            }
-                        } else {
-                            Vec::new()
-                        }
-                    } else {
-                        Vec::new()
-                    };
-
-                    // 如果有模型被卸载，通知前端更新状态
-                    if !unloaded_models.is_empty() {
-                        debug!(
-                            "[IdleChecker] ✅ 已卸载 {} 个模型: {:?}",
-                            unloaded_models.len(),
-                            unloaded_models
-                        );
-                        if let Err(e) = app_for_idle.emit("asr-models-unloaded", &unloaded_models) {
-                            error!("[IdleChecker] 发送卸载通知失败: {}", e);
-                        }
-                    }
-                }
-            });
-            debug!("[STARTUP] ASR 模型闲置检测定时器已启动");
+            // Personal build has no local ASR model idle checker.
 
             Ok(())
         });
