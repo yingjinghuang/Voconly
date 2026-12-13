@@ -8,11 +8,14 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
+#[cfg(feature = "local-asr")]
 use super::stream_router::{StreamCmd, StreamRouter};
-use super::streaming::{run_stream_worker, StreamingTextEvent};
+#[cfg(feature = "local-asr")]
+use super::streaming::run_stream_worker;
 use super::{
     SensitivityLevel, SileroVad, SmoothedVad, VadFrame, VoiceActivityDetector, WHISPER_SAMPLE_RATE,
 };
+#[cfg(feature = "local-asr")]
 use crate::backends::probe_gguf_capabilities;
 use std::path::PathBuf;
 
@@ -721,9 +724,12 @@ fn run_consumer(
     let mut recording = false;
     let mut last_vad_status = false;
 
-    // Streaming transcription state (StreamRouter + worker thread)
+    // Legacy native-model streaming state. Personal/cloud builds do not compile it.
+    #[cfg(feature = "local-asr")]
     let mut stream_router: Option<Arc<StreamRouter>> = None;
+    #[cfg(feature = "local-asr")]
     let mut stream_active: Arc<AtomicBool>;
+    #[cfg(feature = "local-asr")]
     let mut stream_worker_handle: Option<std::thread::JoinHandle<()>> = None;
     let mut streaming_mode = false;
     let mut use_streaming_channel = false; // 是否使用流式通道（基于模型能力）
@@ -959,16 +965,14 @@ fn run_consumer(
                 // use_streaming_channel = true: 流式模式，跳过分段逻辑，直接送入流式模型
                 // streaming_mode = true: 分段模式，使用 VAD 分段后批量转录
                 if use_streaming_channel && recording {
-                    // 流式模式：发送所有音频帧到模型，不做 VAD 过滤
-                    // VAD 只用于驱动 UI 动效（见后面的 vad-status 发送逻辑）
-                    // 模型需要静音帧来判断语音边界和进行正确的流式识别
-                    // 直接使用回调中的 frame 参数，而不是从 processed_samples 提取
-                    log::debug!("[Streaming] Feeding frame: {} samples", frame.len());
-                    // 累积到全量录音（用于出错时回退或最终输出）
-                    full_recording.lock().unwrap().extend_from_slice(frame);
-                    // 输入到 StreamRouter（所有帧都发送，包括静音帧）
-                    if let Some(ref router) = stream_router {
-                        router.feed(frame);
+                    #[cfg(feature = "local-asr")]
+                    {
+                        // Native-model streaming is retained only for legacy opt-in builds.
+                        log::debug!("[Streaming] Feeding frame: {} samples", frame.len());
+                        full_recording.lock().unwrap().extend_from_slice(frame);
+                        if let Some(ref router) = stream_router {
+                            router.feed(frame);
+                        }
                     }
                 } else if streaming_mode && recording {
                     // 分段模式：现有逻辑（完全保持不变）
@@ -1297,11 +1301,11 @@ fn run_consumer(
                     // Keep in-flight worker count across sessions; stale tasks still consume the single worker until they actually finish.
                     pending_queue.clear();
 
-                    // === 模型能力检测 ===
-                    // 检测当前场景绑定的模型是否支持流式转录
-                    use_streaming_channel = false; // 默认使用分段模式
+                    // Personal build always uses Cloud ASR. Native GGUF streaming
+                    // remains compiled only when the legacy local-asr feature is explicitly enabled.
+                    use_streaming_channel = false;
 
-                    // 从 AppState 读取 streaming_mode 设置（由 start_vad_recording 设置）
+                    // 从 AppState 读取 streaming_mode 设置（Cloud ASR 分段预览）
                     if let Some(state) = app_handle.try_state::<crate::AppState>() {
                         if let Ok(mode) = state.streaming_mode.lock() {
                             streaming_mode = *mode;
@@ -1309,17 +1313,10 @@ fn run_consumer(
                         }
                     }
 
-                    // API ASR has provider priority over any previously selected local model.
-                    // Without this guard, a downloaded local model that supports native streaming
-                    // could start StreamRouter and silently bypass the API setting.
                     let api_asr_enabled = app_handle
                         .try_state::<crate::config::AppServices>()
                         .and_then(|services| {
-                            services
-                                .config
-                                .lock()
-                                .ok()
-                                .map(|config| config.asr_api.enabled)
+                            services.config.lock().ok().map(|config| config.asr_api.enabled)
                         })
                         .unwrap_or(false);
 
@@ -1327,90 +1324,42 @@ fn run_consumer(
                         api_asr_mode = true;
                         current_soft_threshold_secs = API_SOFT_THRESHOLD_SECS;
                         current_hard_threshold_secs = API_HARD_THRESHOLD_SECS;
-                        use_streaming_channel = false;
-                        stream_router = None;
-                        log::info!(
-                            "[Capture] API ASR enabled; skipping local streaming capability detection"
-                        );
-                    } else if let Some(services) =
-                        app_handle.try_state::<crate::config::AppServices>()
-                    {
-                        if let Some(model_manager_guard) = services.model_manager.lock().ok() {
-                            if let Some(model_manager) = model_manager_guard.as_ref() {
-                                // 获取场景对应的模型路径（仅 GGUF 模型）
-                                if let Some(model_path) =
-                                    model_manager.get_model_path_for_scene(&scene_id)
-                                {
-                                    // 检测模型能力
-                                    let caps = probe_gguf_capabilities(&model_path);
-                                    use_streaming_channel =
-                                        caps.supports_streaming.unwrap_or(false);
+                        log::info!("[Capture] Cloud ASR mode active");
+                    }
 
-                                    log::info!(
-                                        "[Capture] Model capabilities detected: arch={}, streaming={}, path={:?}",
-                                        caps.display_name(),
-                                        use_streaming_channel,
-                                        model_path
-                                    );
-
-                                    if use_streaming_channel {
-                                        log::info!("[Capture] Model supports streaming, will use streaming channel");
-
-                                        // 创建 StreamRouter
-                                        let router = Arc::new(StreamRouter::new());
-                                        let rx = router.open();
-
-                                        // 获取 model_manager 的 Arc<Mutex> 引用
-                                        let model_manager_arc = {
-                                            if let Some(services) =
-                                                app_handle.try_state::<crate::config::AppServices>()
-                                            {
-                                                services.model_manager.clone()
-                                            } else {
-                                                log::error!("[Capture] AppServices not available for streaming");
-                                                use_streaming_channel = false;
-                                                let _ = start_reply.send(Err(
-                                                    "AppServices not available while starting streaming capture".to_string(),
-                                                ));
-                                                continue;
-                                            }
-                                        };
-
-                                        // 启动 worker 线程
-                                        stream_active = Arc::new(AtomicBool::new(false));
-                                        let worker = std::thread::spawn({
-                                            let model_manager = model_manager_arc;
-                                            let app_handle = app_handle.clone();
-                                            let scene_id = scene_id.clone();
-                                            let stream_active = stream_active.clone();
-                                            move || {
-                                                run_stream_worker(
+                    #[cfg(feature = "local-asr")]
+                    if !api_asr_enabled {
+                        if let Some(services) = app_handle.try_state::<crate::config::AppServices>() {
+                            if let Ok(model_manager_guard) = services.model_manager.lock() {
+                                if let Some(model_manager) = model_manager_guard.as_ref() {
+                                    if let Some(model_path) = model_manager.get_model_path_for_scene(&scene_id) {
+                                        let caps = probe_gguf_capabilities(&model_path);
+                                        use_streaming_channel = caps.supports_streaming.unwrap_or(false);
+                                        if use_streaming_channel {
+                                            let router = Arc::new(StreamRouter::new());
+                                            let rx = router.open();
+                                            let model_manager_arc = services.model_manager.clone();
+                                            stream_active = Arc::new(AtomicBool::new(false));
+                                            let worker = std::thread::spawn({
+                                                let model_manager = model_manager_arc;
+                                                let app_handle = app_handle.clone();
+                                                let scene_id = scene_id.clone();
+                                                let stream_active = stream_active.clone();
+                                                move || run_stream_worker(
                                                     model_manager,
                                                     rx,
                                                     app_handle,
                                                     scene_id,
                                                     stream_active,
-                                                );
-                                            }
-                                        });
-
-                                        stream_router = Some(router.clone());
-                                        stream_worker_handle = Some(worker);
-                                        log::info!("[Capture] StreamRouter created and worker thread started for scene: {}",
-                                            scene_id);
-                                    } else {
-                                        log::info!("[Capture] Model does not support streaming, using segmented channel");
-                                        stream_router = None;
+                                                )
+                                            });
+                                            stream_router = Some(router);
+                                            stream_worker_handle = Some(worker);
+                                        }
                                     }
-                                } else {
-                                    log::info!("[Capture] No GGUF model path found for scene {}, using segmented channel", scene_id);
                                 }
                             }
                         }
-                    } else {
-                        log::warn!(
-                            "[Capture] AppServices not available, cannot detect model capabilities"
-                        );
                     }
 
                     log::info!("[Capture] Recording started (streaming_mode: {}, use_streaming_channel: {}, scene: {})",
@@ -1431,8 +1380,10 @@ fn run_consumer(
                         processed_samples.len() * 4 / 1024 / 1024 // f32 = 4 bytes
                     );
 
-                    // 流式转录模式停止处理
+                    // Native local-model streaming stop path.
                     if use_streaming_channel {
+                        #[cfg(feature = "local-asr")]
+                        {
                         log::info!("[Capture] Stopping streaming transcription session");
 
                         // 发送 Finalize 命令并等待最终结果
@@ -1503,6 +1454,8 @@ fn run_consumer(
 
                         // 重置 VAD 敏感度
                         reset_vad_sensitivity(&mut soft_threshold_active, &vad, "Stop (streaming)");
+
+                        }
                     } else if streaming_mode {
                         log::info!("[Streaming] segment_buffer: {} samples ({:.2}s)",
                             segment_buffer.len(), get_duration_secs(&segment_buffer));
@@ -1696,12 +1649,14 @@ fn run_consumer(
                     let _ = reply_tx.send(std::mem::take(&mut processed_samples));
                     stop_flag.store(false, Ordering::Relaxed);
 
-                    // 录制结束后重建 Session，确保下次转录是全新状态
-                    if let Some(services) = app_handle.try_state::<crate::config::AppServices>() {
-                        if let Some(model_manager_guard) = services.model_manager.lock().ok() {
-                            if let Some(model_manager) = model_manager_guard.as_ref() {
-                                if let Ok(model_id) = model_manager.get_global_asr_model() {
-                                    model_manager.recreate_session(&model_id);
+                    #[cfg(feature = "local-asr")]
+                    {
+                        if let Some(services) = app_handle.try_state::<crate::config::AppServices>() {
+                            if let Ok(model_manager_guard) = services.model_manager.lock() {
+                                if let Some(model_manager) = model_manager_guard.as_ref() {
+                                    if let Ok(model_id) = model_manager.get_global_asr_model() {
+                                        model_manager.recreate_session(&model_id);
+                                    }
                                 }
                             }
                         }
@@ -1765,7 +1720,7 @@ fn run_consumer(
                     // Reset VAD sensitivity
                     reset_vad_sensitivity(&mut soft_threshold_active, &vad, "Cancel");
 
-                    // 清理流式转录路由器
+                    #[cfg(feature = "local-asr")]
                     if use_streaming_channel {
                         // 发送 Cancel 命令到 worker（如果有）
                         if let Some(ref router) = stream_router {
