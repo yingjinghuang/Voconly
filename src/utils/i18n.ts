@@ -6,6 +6,7 @@
  * 内置提示词类型到 i18n key 的映射
  */
 export const BUILTIN_PROMPT_TYPE_LABELS: Record<string, string> = {
+  noPolish: 'llmConfig.promptTypes.noPolish',
   lightPolish: 'llmConfig.promptTypes.lightPolish',
   translate: 'llmConfig.promptTypes.translate',
   optimizePrompt: 'llmConfig.promptTypes.optimizePrompt',
