@@ -809,6 +809,24 @@ fn run_consumer(
         }
     }
 
+    #[derive(Clone, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CloudStreamingErrorEvent {
+        error: String,
+        saved_text: String,
+    }
+
+    fn emit_cloud_streaming_error(app_handle: &AppHandle, error_message: &str) {
+        log::error!("[CloudASR] streaming recognition error: {}", error_message);
+        let event = CloudStreamingErrorEvent {
+            error: error_message.to_string(),
+            saved_text: String::new(),
+        };
+        if let Err(e) = app_handle.emit("streaming-error", event) {
+            log::error!("[CloudASR] Failed to emit streaming-error event: {}", e);
+        }
+    }
+
     /// 生成并行识别任务（用于 Partial/Final 实时转录）
     fn spawn_recognition_task(
         tx: &mpsc::Sender<RecognitionResult>,
@@ -862,14 +880,14 @@ fn run_consumer(
                     Err(e) => {
                         log::error!("[Partial/Final] Recognition error: {}", e);
                         // 发送错误事件到前端
-                        super::streaming::emit_streaming_error(&app_handle, &e);
+                        emit_cloud_streaming_error(&app_handle, &e);
                         String::new()
                     }
                 }
             } else {
                 let error = "Speech recognition service is unavailable";
                 log::error!("[Partial/Final] {}", error);
-                super::streaming::emit_streaming_error(&app_handle, error);
+                emit_cloud_streaming_error(&app_handle, error);
                 String::new()
             };
 
