@@ -67,13 +67,13 @@ fn default_keep_alive() -> String {
 impl Default for LlmProviderInstance {
     fn default() -> Self {
         Self {
-            meta_id: "ollama".to_string(),
+            meta_id: "codex".to_string(),
             enabled: true,
-            base_url: "http://localhost:11434/v1".to_string(),
+            base_url: String::new(),
             api_key: None,
             default_model: None,
             context_limit: None,
-            max_tokens: Some(1024), // 本地模型默认 1024
+            max_tokens: Some(1024),
             keep_alive: default_keep_alive(),
         }
     }
@@ -82,18 +82,6 @@ impl Default for LlmProviderInstance {
 /// 获取硬编码的 Provider 元数据列表
 pub fn get_provider_meta_list() -> Vec<ProviderMeta> {
     vec![
-        ProviderMeta {
-            id: "ollama".to_string(),
-            label: "Ollama".to_string(),
-            icon: "🦙".to_string(),
-            base_url: "http://localhost:11434/v1".to_string(),
-            allow_base_url_edit: true,
-            requires_api_key: false,
-            auth_type: AuthType::None,
-            popular: true,
-            description: "Local LLM, no API key required, supports many open-source models"
-                .to_string(),
-        },
         ProviderMeta {
             id: "codex".to_string(),
             label: "Codex".to_string(),
@@ -265,7 +253,7 @@ pub enum LlmProviderType {
 
 impl Default for LlmProviderType {
     fn default() -> Self {
-        Self::Ollama
+        Self::OpenAI
     }
 }
 
@@ -316,11 +304,11 @@ pub struct LlmProviderConfig {
 impl Default for LlmProviderConfig {
     fn default() -> Self {
         Self {
-            provider_type: LlmProviderType::Ollama,
-            enabled: true,
-            base_url: "http://localhost:11434/v1".to_string(),
+            provider_type: LlmProviderType::OpenAI,
+            enabled: false,
+            base_url: "https://api.openai.com/v1".to_string(),
             api_key: None,
-            model: "qwen2.5:3b".to_string(),
+            model: String::new(),
             timeout_secs: 10,
         }
     }
