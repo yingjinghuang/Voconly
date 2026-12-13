@@ -459,7 +459,7 @@
     "modelFileNotFound": "模型文件不存在",
     "modelFileNotFoundDesc": "该模型文件已被移除，请重新下载",
     "apiAsrTitle": "API 语音识别",
-    "apiAsrSubtitle": "可选：通过远程 API 进行语音转文字。开启后无需下载本地 ASR 模型。",
+    "apiAsrSubtitle": "Personal 版仅使用远程语音识别 API，不再包含本地 ASR 模型。",
     "apiAsrEnable": "启用 API 语音识别",
     "apiAsrDisable": "关闭 API 语音识别",
     "apiAsrEnabled": "已启用 API 语音识别",
@@ -467,6 +467,7 @@
     "apiAsrBaseUrl": "API 地址",
     "apiAsrModel": "转写模型",
     "apiAsrKey": "API Key",
+    "apiAsrTimeout": "请求超时（秒）",
     "apiAsrHint": "推荐 gpt-transcribe；也支持兼容 /audio/transcriptions 的自定义接口。"
   },
   "dialog": {
