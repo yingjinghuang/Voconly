@@ -631,10 +631,13 @@ impl AudioCapture {
     {
         let mut output_buffer = Vec::new();
         let mut eos_sent = false;
+        let stream_healthy_for_data = stream_healthy.clone();
+        let stream_healthy_for_error = stream_healthy;
+        let last_callback_for_data = last_stream_callback_ms;
 
         let stream_cb = move |data: &[T], _: &cpal::InputCallbackInfo| {
-            last_stream_callback_ms.store(now_millis(), Ordering::Release);
-            stream_healthy.store(true, Ordering::Release);
+            last_callback_for_data.store(now_millis(), Ordering::Release);
+            stream_healthy_for_data.store(true, Ordering::Release);
 
             if stop_flag.load(Ordering::Relaxed) {
                 if !eos_sent {
@@ -677,7 +680,7 @@ impl AudioCapture {
                 &config.clone().into(),
                 stream_cb,
                 move |err| {
-                    stream_healthy.store(false, Ordering::Release);
+                    stream_healthy_for_error.store(false, Ordering::Release);
                     log::error!("Stream error: {}; marking microphone stream unhealthy", err);
                 },
                 None,
