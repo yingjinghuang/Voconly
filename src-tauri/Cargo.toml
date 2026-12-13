@@ -1,7 +1,7 @@
 [package]
 name = "voconly-tauri"
-version = "0.5.44"
-description = "Voconly - 本地语音转文字桌面应用"
+version = "0.6.0"
+description = "Voconly Personal - cloud-first Windows voice input"
 authors = ["Voconly"]
 edition = "2021"
 default-run = "voconly-tauri"
