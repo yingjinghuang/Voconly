@@ -1,11 +1,29 @@
 use anyhow::Result;
 use ndarray::{Array1, Array2, Array3};
+use ort::environment::Environment;
 use ort::session::{Session, SessionInputValue};
 use ort::value::Value;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use super::{VadFrame, VoiceActivityDetector};
 use crate::audio::WHISPER_SAMPLE_RATE;
+
+
+static ORT_ENVIRONMENT: OnceLock<Result<Environment, String>> = OnceLock::new();
+
+fn shared_ort_environment() -> Result<&'static Environment> {
+    ORT_ENVIRONMENT
+        .get_or_init(|| {
+            log::info!("[Silero] Initializing process-global ONNX Runtime environment");
+            ort::init()
+                .with_name("voconly-silero")
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("Failed to initialize ONNX Runtime environment: {}", e))
+}
 
 /// Samples per frame for Silero v6.x models (16kHz * 32ms = 512)
 const SILERO_FRAME_SAMPLES: usize = 512;
@@ -67,10 +85,12 @@ impl SileroVad {
             );
         }
 
-        // ort >= 2.0.0-rc.14 requires an explicit Environment when
-        // constructing a Session. The Session retains the environment internally.
-        let environment = ort::init().with_name("voconly-silero").build()?;
-        let session = Session::builder(&environment)?.commit_from_file(model_path)?;
+        // ONNX Runtime allows only one Environment per process. AudioCapture may
+        // be recreated many times after microphone/device recovery, so every Silero
+        // session must reuse this process-global Environment instead of calling
+        // ort::init().build() again.
+        let environment = shared_ort_environment()?;
+        let session = Session::builder(environment)?.commit_from_file(model_path)?;
 
         // Initialize hidden state tensor
         // Shape: (2, 1, 128) for v6.x models
