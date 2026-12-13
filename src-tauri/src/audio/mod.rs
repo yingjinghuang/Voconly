@@ -8,7 +8,9 @@
 mod capture;
 mod decoder;
 mod silero;
+#[cfg(feature = "local-asr")]
 mod stream_router;
+#[cfg(feature = "local-asr")]
 mod streaming;
 mod streaming_decoder;
 mod vad;
@@ -16,7 +18,9 @@ mod vad;
 pub use capture::AudioCapture;
 pub use decoder::{get_audio_info, decode_audio_file, AudioInfo, DecoderError};
 pub use silero::SileroVad;
+#[cfg(feature = "local-asr")]
 pub use stream_router::{StreamCmd, StreamRouter};
+#[cfg(feature = "local-asr")]
 pub use streaming::{
     drain_until_finalize, emit_streaming_text, run_stream_worker, StreamingErrorEvent,
     StreamingTextEvent, StreamingTranscription,
