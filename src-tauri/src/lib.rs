@@ -8,6 +8,7 @@ pub mod dictionary;
 pub mod file_ops;
 pub mod file_transcription;
 pub mod llm;
+#[cfg(feature = "local-asr")]
 pub mod model_manager;
 pub mod paths;
 pub mod performance;
