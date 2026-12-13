@@ -1,8 +1,10 @@
+#[cfg(feature = "local-asr")]
 use crate::backends::{
     BackendType, SpeechBackend, TranscribeParams, TranscribeResult as BackendTranscribeResult,
 };
 use crate::config::{AppConfig, AppServices};
 use crate::dictionary::{DictionaryMatcher, UserDictionary};
+#[cfg(feature = "local-asr")]
 use crate::model_manager::ModelManager;
 use ferrous_opencc::{config::BuiltinConfig, OpenCC};
 use log::{debug, info, warn};
@@ -121,6 +123,7 @@ pub fn contains_chinese(text: &str) -> bool {
 }
 
 /// Convert backend result to response
+#[cfg(feature = "local-asr")]
 fn convert_result(
     result: BackendTranscribeResult,
     dictionary: &UserDictionary,
@@ -676,88 +679,96 @@ pub async fn transcribe_audio(
         });
     }
 
-    // 获取模型（Arc 方案：获取后立即释放锁）
-    let loaded_model: std::sync::Arc<crate::model_manager::LoadedModel> = {
-        let mut model_manager = services
-            .model_manager
-            .lock()
-            .map_err(|e| format!("Failed to lock model manager: {}", e))?;
+    #[cfg(feature = "local-asr")]
+    {
+        // 获取模型（Arc 方案：获取后立即释放锁）
+        let loaded_model: std::sync::Arc<crate::model_manager::LoadedModel> = {
+            let mut model_manager = services
+                .model_manager
+                .lock()
+                .map_err(|e| format!("Failed to lock model manager: {}", e))?;
+    
+            let mgr = model_manager
+                .as_mut()
+                .ok_or("Model manager not initialized")?;
+    
+            // 获取或加载模型（返回 Arc<LoadedModel>）
+            let model = mgr
+                .get_or_load_model(&request.scene_id)
+                .map_err(|e| format!("Failed to get model: {}", e))?;
+    
+            // 更新最后使用时间
+            model.touch();
+    
+            // 锁在这里释放！
+            model
+        };
+    
+        // Build transcribe params
+        // 确定语言：优先使用请求参数，其次使用用户偏好
+        // 语言选择逻辑由前端负责，后端只读取配置
+        let language = if let Some(lang) = request.language {
+            // 请求参数中指定了语言，直接使用
+            info!("[Transcribe] 使用请求指定的语言: {}", lang);
+            lang
+        } else {
+            // 从配置中获取用户偏好（前端已设置好推荐值）
+            let config = services
+                .config
+                .lock()
+                .map_err(|e| format!("Failed to lock config: {}", e))?;
+    
+            // 使用全局 ASR 模型的 model_id 获取语言偏好
+            let model_id = config.global_model_config.asr_model.model_id.clone();
+    
+            // 直接使用用户偏好，前端已在选择模型时设置
+            config
+                .model_language_prefs
+                .get(&model_id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    info!("[Transcribe] 模型 {} 没有语言偏好，使用 auto", model_id);
+                    "auto".to_string()
+                })
+        };
+    
+        info!("[Transcribe] 最终使用语言: {}", language);
+    
+        let mut params = TranscribeParams::default();
+        params.language = language;
+        params.translate = request.translate.unwrap_or(false);
+        params.initial_prompt = request.initial_prompt;
+    
+        // Perform transcription（ModelManager 锁已释放，loaded_model 仍有效）
+        let result = loaded_model
+            .backend
+            .transcribe(&audio_samples, &params)
+            .map_err(|e| format!("Transcription failed: {}", e))?;
+    
+        info!("Transcription complete: {} chars", result.text.chars().count());
+    
+        // 获取 backend 类型（用于判断是否需要后处理修正）
+        let backend_type = loaded_model.backend.backend_type();
+    
+        // 获取用户词典配置和输出文字设置
+        let (dictionary, output_script) = {
+            let config = services
+                .config
+                .lock()
+                .map_err(|e| format!("Failed to lock config: {}", e))?;
+            (
+                config.user_dictionary.clone(),
+                config.output_script.clone(),
+            )
+        };
+    
+        Ok(convert_result(result, &dictionary, backend_type, &output_script))
+    }
 
-        let mgr = model_manager
-            .as_mut()
-            .ok_or("Model manager not initialized")?;
-
-        // 获取或加载模型（返回 Arc<LoadedModel>）
-        let model = mgr
-            .get_or_load_model(&request.scene_id)
-            .map_err(|e| format!("Failed to get model: {}", e))?;
-
-        // 更新最后使用时间
-        model.touch();
-
-        // 锁在这里释放！
-        model
-    };
-
-    // Build transcribe params
-    // 确定语言：优先使用请求参数，其次使用用户偏好
-    // 语言选择逻辑由前端负责，后端只读取配置
-    let language = if let Some(lang) = request.language {
-        // 请求参数中指定了语言，直接使用
-        info!("[Transcribe] 使用请求指定的语言: {}", lang);
-        lang
-    } else {
-        // 从配置中获取用户偏好（前端已设置好推荐值）
-        let config = services
-            .config
-            .lock()
-            .map_err(|e| format!("Failed to lock config: {}", e))?;
-
-        // 使用全局 ASR 模型的 model_id 获取语言偏好
-        let model_id = config.global_model_config.asr_model.model_id.clone();
-
-        // 直接使用用户偏好，前端已在选择模型时设置
-        config
-            .model_language_prefs
-            .get(&model_id)
-            .cloned()
-            .unwrap_or_else(|| {
-                info!("[Transcribe] 模型 {} 没有语言偏好，使用 auto", model_id);
-                "auto".to_string()
-            })
-    };
-
-    info!("[Transcribe] 最终使用语言: {}", language);
-
-    let mut params = TranscribeParams::default();
-    params.language = language;
-    params.translate = request.translate.unwrap_or(false);
-    params.initial_prompt = request.initial_prompt;
-
-    // Perform transcription（ModelManager 锁已释放，loaded_model 仍有效）
-    let result = loaded_model
-        .backend
-        .transcribe(&audio_samples, &params)
-        .map_err(|e| format!("Transcription failed: {}", e))?;
-
-    info!("Transcription complete: {} chars", result.text.chars().count());
-
-    // 获取 backend 类型（用于判断是否需要后处理修正）
-    let backend_type = loaded_model.backend.backend_type();
-
-    // 获取用户词典配置和输出文字设置
-    let (dictionary, output_script) = {
-        let config = services
-            .config
-            .lock()
-            .map_err(|e| format!("Failed to lock config: {}", e))?;
-        (
-            config.user_dictionary.clone(),
-            config.output_script.clone(),
-        )
-    };
-
-    Ok(convert_result(result, &dictionary, backend_type, &output_script))
+    #[cfg(not(feature = "local-asr"))]
+    {
+        Err("Voconly Personal is cloud-only. Enable and configure the ASR API in Settings.".to_string())
+    }
 }
 
 /// 内部转录函数（供 capture.rs 直接调用，无需 IPC）
@@ -812,165 +823,176 @@ pub fn transcribe_samples_internal_with_context(
             device: "API".to_string(),
         });
     }
-    debug!(
-        "[Transcribe] 🔵 开始识别: {} 样本, 时长 {}ms, 场景 {}",
-        samples.len(),
-        audio_duration_ms,
-        scene_id
-    );
-
-    // 获取模型（Arc 方案：获取后立即释放锁）
-    let loaded_model: std::sync::Arc<crate::model_manager::LoadedModel> = {
-        let lock_start = std::time::Instant::now();
-        let mut model_manager = services
-            .model_manager
-            .lock()
-            .map_err(|e| format!("Failed to lock model manager: {}", e))?;
-        let lock_wait_ms = lock_start.elapsed().as_millis();
-        if lock_wait_ms > 5 {
-            info!("[Transcribe] 🟡 ModelManager 锁等待: {}ms", lock_wait_ms);
-        }
-
-        let mgr = model_manager
-            .as_mut()
-            .ok_or("Model manager not initialized")?;
-
-        // 获取全局 ASR 模型 ID
-        let model_id = mgr.get_global_asr_model()?;
-
-        // 检查模型是否已加载（用于发送事件）
-        let was_loaded = mgr.is_loaded(&model_id);
-
-        // 如果模型未加载，发送加载开始事件
-        if !was_loaded {
-            info!("[Transcribe] Model {} not loaded, sending loading event", model_id);
-            if let Some(handle) = app_handle {
-                let _ = handle.emit("asr-model-loading", &serde_json::json!({ "modelId": model_id }));
+    #[cfg(feature = "local-asr")]
+    {
+        debug!(
+            "[Transcribe] 🔵 开始识别: {} 样本, 时长 {}ms, 场景 {}",
+            samples.len(),
+            audio_duration_ms,
+            scene_id
+        );
+    
+        // 获取模型（Arc 方案：获取后立即释放锁）
+        let loaded_model: std::sync::Arc<crate::model_manager::LoadedModel> = {
+            let lock_start = std::time::Instant::now();
+            let mut model_manager = services
+                .model_manager
+                .lock()
+                .map_err(|e| format!("Failed to lock model manager: {}", e))?;
+            let lock_wait_ms = lock_start.elapsed().as_millis();
+            if lock_wait_ms > 5 {
+                info!("[Transcribe] 🟡 ModelManager 锁等待: {}ms", lock_wait_ms);
             }
-        }
-
-        // 获取或加载模型（返回 Arc<LoadedModel>）
-        let model = match mgr.get_or_load_model(scene_id) {
-            Ok(m) => m,
-            Err(e) => {
-                // 加载失败，发送失败事件
-                if !was_loaded {
-                    if let Some(handle) = app_handle {
-                        let _ = handle.emit("asr-model-load-failed", &serde_json::json!({
-                            "modelId": model_id,
-                            "error": &e
-                        }));
-                    }
+    
+            let mgr = model_manager
+                .as_mut()
+                .ok_or("Model manager not initialized")?;
+    
+            // 获取全局 ASR 模型 ID
+            let model_id = mgr.get_global_asr_model()?;
+    
+            // 检查模型是否已加载（用于发送事件）
+            let was_loaded = mgr.is_loaded(&model_id);
+    
+            // 如果模型未加载，发送加载开始事件
+            if !was_loaded {
+                info!("[Transcribe] Model {} not loaded, sending loading event", model_id);
+                if let Some(handle) = app_handle {
+                    let _ = handle.emit("asr-model-loading", &serde_json::json!({ "modelId": model_id }));
                 }
-                return Err(format!("Failed to get model: {}", e));
             }
+    
+            // 获取或加载模型（返回 Arc<LoadedModel>）
+            let model = match mgr.get_or_load_model(scene_id) {
+                Ok(m) => m,
+                Err(e) => {
+                    // 加载失败，发送失败事件
+                    if !was_loaded {
+                        if let Some(handle) = app_handle {
+                            let _ = handle.emit("asr-model-load-failed", &serde_json::json!({
+                                "modelId": model_id,
+                                "error": &e
+                            }));
+                        }
+                    }
+                    return Err(format!("Failed to get model: {}", e));
+                }
+            };
+    
+            // 加载成功，发送加载完成事件
+            if !was_loaded {
+                info!("[Transcribe] Model {} loaded successfully", model_id);
+                if let Some(handle) = app_handle {
+                    let _ = handle.emit("asr-model-loaded", &serde_json::json!({ "modelId": model_id }));
+                }
+            }
+    
+            // 更新最后使用时间
+            model.touch();
+    
+            // 锁在这里释放！Arc<LoadedModel> 不依赖锁的生命周期
+            model
         };
+    
+        // 构建转录参数（使用全局 ASR 模型配置）
+        let config = services
+            .config
+            .lock()
+            .map_err(|e| format!("Failed to lock config: {}", e))?;
+    
+        // 使用全局 ASR 模型的 model_id 获取语言偏好
+        let global_asr_model_id = config.global_model_config.asr_model.model_id.clone();
+    
+        // 确定语言：直接使用用户偏好（前端已设置好推荐值）
+        // 语言选择逻辑由前端负责，后端只读取配置
+        let language = config
+            .model_language_prefs
+            .get(&global_asr_model_id)
+            .cloned()
+            .unwrap_or_else(|| {
+                // 兜底：如果前端没有设置偏好，使用 auto
+                // 正常情况前端会在选择模型时自动设置推荐语言
+                debug!(
+                    "[Transcribe] 模型 {} 没有语言偏好，使用 auto",
+                    global_asr_model_id
+                );
+                "auto".to_string()
+            });
+    
+        debug!(
+            "[Transcribe] 使用语言: {} for 全局 ASR 模型 {}",
+            language, global_asr_model_id
+        );
+    
+        let mut params = TranscribeParams::default();
+        params.language = language;
+        params.translate = false;
+    
+        // 获取用户词典和输出文字设置
+        let dictionary = config.user_dictionary.clone();
+        let output_script = config.output_script.clone();
+        let backend_type = loaded_model.backend.backend_type();
+    
+        // 释放 config 锁，避免阻塞
+        drop(config);
+    
+        // 执行转录（ModelManager 锁已释放，loaded_model 仍有效）
+        let transcribe_start = std::time::Instant::now();
+        let result = loaded_model
+            .backend
+            .transcribe(samples, &params)
+            .map_err(|e| format!("Transcription failed: {}", e))?;
+        let transcribe_ms = transcribe_start.elapsed().as_millis() as u64;
+    
+        // 转换结果（繁简转换、词典修正）
+        let response = convert_result(result, &dictionary, backend_type, &output_script);
+    
+        // 确定设备类型（简化方案：使用 Auto 表示自动检测）
+        // TODO: 未来可扩展为从 backend 获取实际使用的设备
+        let device = "Auto".to_string();
+    
+        let total_ms = total_start.elapsed().as_millis();
+        debug!(
+            "[Transcribe] 🟢 识别完成: 转录 {}ms, 总计 {}ms (音频 {}ms, 比值 {:.2}x)",
+            transcribe_ms,
+            total_ms,
+            audio_duration_ms,
+            total_ms as f64 / audio_duration_ms.max(1) as f64
+        );
+    
+        Ok(TranscribeResultInternal {
+            text: response.text,
+            model_id: global_asr_model_id,
+            transcribe_time_ms: transcribe_ms,
+            audio_duration_ms,
+            device,
+        })
+    }
 
-        // 加载成功，发送加载完成事件
-        if !was_loaded {
-            info!("[Transcribe] Model {} loaded successfully", model_id);
-            if let Some(handle) = app_handle {
-                let _ = handle.emit("asr-model-loaded", &serde_json::json!({ "modelId": model_id }));
-            }
-        }
-
-        // 更新最后使用时间
-        model.touch();
-
-        // 锁在这里释放！Arc<LoadedModel> 不依赖锁的生命周期
-        model
-    };
-
-    // 构建转录参数（使用全局 ASR 模型配置）
-    let config = services
-        .config
-        .lock()
-        .map_err(|e| format!("Failed to lock config: {}", e))?;
-
-    // 使用全局 ASR 模型的 model_id 获取语言偏好
-    let global_asr_model_id = config.global_model_config.asr_model.model_id.clone();
-
-    // 确定语言：直接使用用户偏好（前端已设置好推荐值）
-    // 语言选择逻辑由前端负责，后端只读取配置
-    let language = config
-        .model_language_prefs
-        .get(&global_asr_model_id)
-        .cloned()
-        .unwrap_or_else(|| {
-            // 兜底：如果前端没有设置偏好，使用 auto
-            // 正常情况前端会在选择模型时自动设置推荐语言
-            debug!(
-                "[Transcribe] 模型 {} 没有语言偏好，使用 auto",
-                global_asr_model_id
-            );
-            "auto".to_string()
-        });
-
-    debug!(
-        "[Transcribe] 使用语言: {} for 全局 ASR 模型 {}",
-        language, global_asr_model_id
-    );
-
-    let mut params = TranscribeParams::default();
-    params.language = language;
-    params.translate = false;
-
-    // 获取用户词典和输出文字设置
-    let dictionary = config.user_dictionary.clone();
-    let output_script = config.output_script.clone();
-    let backend_type = loaded_model.backend.backend_type();
-
-    // 释放 config 锁，避免阻塞
-    drop(config);
-
-    // 执行转录（ModelManager 锁已释放，loaded_model 仍有效）
-    let transcribe_start = std::time::Instant::now();
-    let result = loaded_model
-        .backend
-        .transcribe(samples, &params)
-        .map_err(|e| format!("Transcription failed: {}", e))?;
-    let transcribe_ms = transcribe_start.elapsed().as_millis() as u64;
-
-    // 转换结果（繁简转换、词典修正）
-    let response = convert_result(result, &dictionary, backend_type, &output_script);
-
-    // 确定设备类型（简化方案：使用 Auto 表示自动检测）
-    // TODO: 未来可扩展为从 backend 获取实际使用的设备
-    let device = "Auto".to_string();
-
-    let total_ms = total_start.elapsed().as_millis();
-    debug!(
-        "[Transcribe] 🟢 识别完成: 转录 {}ms, 总计 {}ms (音频 {}ms, 比值 {:.2}x)",
-        transcribe_ms,
-        total_ms,
-        audio_duration_ms,
-        total_ms as f64 / audio_duration_ms.max(1) as f64
-    );
-
-    Ok(TranscribeResultInternal {
-        text: response.text,
-        model_id: global_asr_model_id,
-        transcribe_time_ms: transcribe_ms,
-        audio_duration_ms,
-        device,
-    })
+    #[cfg(not(feature = "local-asr"))]
+    {
+        Err("Voconly Personal requires the cloud ASR API; local ASR has been removed from the default build.".to_string())
+    }
 }
 
-/// Initialize the model manager (called during app setup)
-/// 注意：启动时不初始化 GPU 加速器，也不预加载模型
-/// 所有初始化移到后台异步执行，让 WebView 快速渲染
+/// Initialize application services.
+/// Personal/cloud builds do not create a local model manager.
+#[cfg(feature = "local-asr")]
 pub fn init_model_manager(config: Arc<Mutex<AppConfig>>) -> AppServices {
-    use log::info;
-
-    // GPU 加速器初始化移到后台线程，避免阻塞 WebView 渲染
-    // apply_ort_accelerator 会在后台预加载时调用
-
-    info!("[init_model_manager] 创建 ModelManager（跳过启动时初始化）...");
+    info!("[init_model_manager] Creating legacy local ModelManager...");
     let manager = ModelManager::new(config.clone());
-
-    info!("[init_model_manager] 初始化完成（GPU 加速器和模型将在后台异步初始化）");
     AppServices {
         model_manager: Arc::new(Mutex::new(Some(manager))),
+        config,
+        asr_models_cache: Arc::new(Mutex::new(crate::config::AsrModelsCache::new())),
+        download_cancel_manager: Arc::new(crate::config::DownloadCancelManager::new()),
+    }
+}
+
+#[cfg(not(feature = "local-asr"))]
+pub fn init_model_manager(config: Arc<Mutex<AppConfig>>) -> AppServices {
+    info!("[Personal] Cloud-only AppServices initialized; no local model manager");
+    AppServices {
         config,
         asr_models_cache: Arc::new(Mutex::new(crate::config::AsrModelsCache::new())),
         download_cancel_manager: Arc::new(crate::config::DownloadCancelManager::new()),
@@ -981,41 +1003,26 @@ pub fn init_model_manager(config: Arc<Mutex<AppConfig>>) -> AppServices {
 /// 确保所有 Python 进程、LLM 缓存等资源被及时释放
 #[tauri::command]
 pub fn cleanup_all_resources(services: State<'_, AppServices>) -> Result<(), String> {
-    info!("[Cleanup] 开始显式清理所有资源...");
-
-    // 1. 清理 ModelManager 中的所有模型（触发 Python 进程停止）
+    #[cfg(feature = "local-asr")]
     {
+        info!("[Cleanup] Cleaning local model resources...");
         let mut model_manager = services
             .model_manager
             .lock()
             .map_err(|e| format!("Failed to lock model manager: {}", e))?;
-
         if let Some(mgr) = model_manager.take() {
-            let loaded_models = mgr.get_loaded_models();
-            info!("[Cleanup] 清理 {} 个已加载模型", loaded_models.len());
-
-            // drop mgr 会触发所有 LoadedModel.drop -> SpeechBackend 资源释放
             drop(mgr);
-            info!("[Cleanup] ModelManager 已清理");
-        } else {
-            info!("[Cleanup] ModelManager 未初始化，跳过清理");
         }
     }
 
-    // 【macOS Metal 修复】等待 GPU 操作完成
-    // Metal 的 ResidencySet 需要等待所有 GPU 操作完成才能正确销毁
-    // 否则在退出时会触发断言错误：GGML_ASSERT([rsets->data count] == 0)
-    #[cfg(target_os = "macos")]
+    #[cfg(not(feature = "local-asr"))]
     {
-        info!("[Cleanup] 等待 Metal 资源同步...");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        info!("[Cleanup] Metal 资源同步完成");
+        let _ = services;
+        info!("[Cleanup] Personal cloud-only build has no local model resources");
     }
 
-    info!("[Cleanup] 所有资源清理完成");
     Ok(())
 }
-
 
 /// 获取音频文件的时长（秒，向上取整）
 #[tauri::command]
@@ -1140,129 +1147,137 @@ pub async fn transcribe_audio_streaming(
         });
     }
 
-    // 获取模型（Arc 方案）
-    let loaded_model: std::sync::Arc<crate::model_manager::LoadedModel> = {
-        let mut model_manager = services
-            .model_manager
-            .lock()
-            .map_err(|e| format!("Failed to lock model manager: {}", e))?;
-
-        let mgr = model_manager
-            .as_mut()
-            .ok_or("Model manager not initialized")?;
-
-        let model = mgr
-            .get_or_load_model(&request.scene_id)
-            .map_err(|e| format!("Failed to get model: {}", e))?;
-
-        model.touch();
-        model
-    };
-
-    // 获取语言配置
-    let language = if let Some(lang) = request.language {
-        lang
-    } else {
-        let config = services
-            .config
-            .lock()
-            .map_err(|e| format!("Failed to lock config: {}", e))?;
-        let model_id = config.global_model_config.asr_model.model_id.clone();
-        config
-            .model_language_prefs
-            .get(&model_id)
-            .cloned()
-            .unwrap_or_else(|| "auto".to_string())
-    };
-
-    let mut params = TranscribeParams::default();
-    params.language = language;
-
-    // 获取用户词典和输出文字设置
-    let (dictionary, output_script) = {
-        let config = services
-            .config
-            .lock()
-            .map_err(|e| format!("Failed to lock config: {}", e))?;
-        (
-            config.user_dictionary.clone(),
-            config.output_script.clone(),
-        )
-    };
-
-    let backend_type = loaded_model.backend.backend_type();
-
-    // 流式处理
-    while let Some(chunk_samples) = decoder
-        .next_chunk(CHUNK_DURATION_SECS)
-        .map_err(|e| format!("Failed to decode chunk: {}", e))?
+    #[cfg(feature = "local-asr")]
     {
-        chunk_index += 1;
-        info!(
-            "Processing chunk {} ({} samples, {:.2}s)",
-            chunk_index,
-            chunk_samples.len(),
-            chunk_samples.len() as f32 / 16000.0
-        );
-
-        // 转录当前块
-        let result = loaded_model
-            .backend
-            .transcribe(&chunk_samples, &params)
-            .map_err(|e| format!("Transcription failed: {}", e))?;
-
-        // 合并结果
-        if chunk_index == 1 {
-            detected_language = result.language.clone();
-        }
-
-        // 添加文本
-        if !all_text.is_empty() && !result.text.is_empty() {
-            if let Some(ref lang) = detected_language {
-                if !lang.starts_with("zh") && lang != "ja" && lang != "ko" {
-                    all_text.push(' ');
+        // 获取模型（Arc 方案）
+        let loaded_model: std::sync::Arc<crate::model_manager::LoadedModel> = {
+            let mut model_manager = services
+                .model_manager
+                .lock()
+                .map_err(|e| format!("Failed to lock model manager: {}", e))?;
+    
+            let mgr = model_manager
+                .as_mut()
+                .ok_or("Model manager not initialized")?;
+    
+            let model = mgr
+                .get_or_load_model(&request.scene_id)
+                .map_err(|e| format!("Failed to get model: {}", e))?;
+    
+            model.touch();
+            model
+        };
+    
+        // 获取语言配置
+        let language = if let Some(lang) = request.language {
+            lang
+        } else {
+            let config = services
+                .config
+                .lock()
+                .map_err(|e| format!("Failed to lock config: {}", e))?;
+            let model_id = config.global_model_config.asr_model.model_id.clone();
+            config
+                .model_language_prefs
+                .get(&model_id)
+                .cloned()
+                .unwrap_or_else(|| "auto".to_string())
+        };
+    
+        let mut params = TranscribeParams::default();
+        params.language = language;
+    
+        // 获取用户词典和输出文字设置
+        let (dictionary, output_script) = {
+            let config = services
+                .config
+                .lock()
+                .map_err(|e| format!("Failed to lock config: {}", e))?;
+            (
+                config.user_dictionary.clone(),
+                config.output_script.clone(),
+            )
+        };
+    
+        let backend_type = loaded_model.backend.backend_type();
+    
+        // 流式处理
+        while let Some(chunk_samples) = decoder
+            .next_chunk(CHUNK_DURATION_SECS)
+            .map_err(|e| format!("Failed to decode chunk: {}", e))?
+        {
+            chunk_index += 1;
+            info!(
+                "Processing chunk {} ({} samples, {:.2}s)",
+                chunk_index,
+                chunk_samples.len(),
+                chunk_samples.len() as f32 / 16000.0
+            );
+    
+            // 转录当前块
+            let result = loaded_model
+                .backend
+                .transcribe(&chunk_samples, &params)
+                .map_err(|e| format!("Transcription failed: {}", e))?;
+    
+            // 合并结果
+            if chunk_index == 1 {
+                detected_language = result.language.clone();
+            }
+    
+            // 添加文本
+            if !all_text.is_empty() && !result.text.is_empty() {
+                if let Some(ref lang) = detected_language {
+                    if !lang.starts_with("zh") && lang != "ja" && lang != "ko" {
+                        all_text.push(' ');
+                    }
                 }
             }
+            all_text.push_str(&result.text);
+    
+            // 合并片段，调整时间戳
+            for mut segment in result.segments {
+                segment.start += time_offset;
+                segment.end += time_offset;
+                all_segments.push(segment);
+            }
+    
+            // 更新时间偏移
+            time_offset += chunk_samples.len() as f32 / 16000.0;
+    
+            // 发送进度事件
+            let progress = decoder.progress();
+            let _ = app_handle.emit("transcribe-streaming-progress", &serde_json::json!({
+                "current": chunk_index,
+                "percent": (progress * 100.0) as i32
+            }));
         }
-        all_text.push_str(&result.text);
-
-        // 合并片段，调整时间戳
-        for mut segment in result.segments {
-            segment.start += time_offset;
-            segment.end += time_offset;
-            all_segments.push(segment);
-        }
-
-        // 更新时间偏移
-        time_offset += chunk_samples.len() as f32 / 16000.0;
-
-        // 发送进度事件
-        let progress = decoder.progress();
-        let _ = app_handle.emit("transcribe-streaming-progress", &serde_json::json!({
-            "current": chunk_index,
-            "percent": (progress * 100.0) as i32
-        }));
+    
+        info!(
+            "Streaming transcription complete: {} chars, {} segments",
+            all_text.chars().count(),
+            all_segments.len()
+        );
+    
+        // 转换结果
+        let response = convert_result(
+            BackendTranscribeResult {
+                text: all_text,
+                language: detected_language,
+                segments: all_segments,
+            },
+            &dictionary,
+            backend_type,
+            &output_script,
+        );
+    
+        Ok(response)
     }
 
-    info!(
-        "Streaming transcription complete: {} chars, {} segments",
-        all_text.chars().count(),
-        all_segments.len()
-    );
-
-    // 转换结果
-    let response = convert_result(
-        BackendTranscribeResult {
-            text: all_text,
-            language: detected_language,
-            segments: all_segments,
-        },
-        &dictionary,
-        backend_type,
-        &output_script,
-    );
-
-    Ok(response)
+    #[cfg(not(feature = "local-asr"))]
+    {
+        Err("Voconly Personal requires the cloud ASR API for file transcription.".to_string())
+    }
 }
 
 #[cfg(test)]
