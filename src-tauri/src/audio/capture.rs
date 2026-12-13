@@ -2,10 +2,10 @@ use anyhow::Result;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Sample, SizedSample};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc, Arc, Mutex,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::stream_router::{StreamCmd, StreamRouter};
@@ -30,6 +30,21 @@ const MAX_RECV_TIMEOUT_MS: u64 = 2000;
 /// died between open() and start(). Requiring an acknowledgement prevents a
 /// false-positive "recording started" state in the frontend.
 const START_ACK_TIMEOUT_MS: u64 = 2500;
+
+/// A stream is not considered ready until Windows has delivered a real input callback.
+/// cpal::Stream::play() can succeed even when WASAPI never starts delivering audio.
+const FIRST_AUDIO_CALLBACK_TIMEOUT_MS: u64 = 800;
+
+/// Maximum age of the most recent audio callback before a stream is considered stalled.
+/// Healthy input streams normally callback every few milliseconds.
+const STREAM_HEARTBEAT_MAX_AGE_MS: u64 = 1000;
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 
 /// Default/local soft threshold: after this duration, VAD becomes more sensitive.
 /// API transcription overrides this with a longer threshold to preserve context.
@@ -272,6 +287,9 @@ pub struct AudioCapture {
     /// Tracks the underlying CPAL input stream health independently from the worker thread.
     /// Windows audio-device interruptions can kill the stream while leaving the consumer alive.
     stream_healthy: Arc<AtomicBool>,
+    /// Unix-millisecond timestamp of the most recent real CPAL input callback.
+    /// This catches silent WASAPI stalls that do not invoke CPAL's error callback.
+    last_stream_callback_ms: Arc<AtomicU64>,
     vad: Option<Arc<Mutex<Box<dyn VoiceActivityDetector>>>>,
     app_handle: AppHandle,
 }
@@ -308,6 +326,7 @@ impl AudioCapture {
             cmd_tx: None,
             worker_handle: None,
             stream_healthy: Arc::new(AtomicBool::new(false)),
+            last_stream_callback_ms: Arc::new(AtomicU64::new(0)),
             vad: Some(Arc::new(Mutex::new(Box::new(smoothed_vad)))),
             app_handle,
         })
@@ -327,13 +346,24 @@ impl AudioCapture {
             .as_ref()
             .map(|handle| handle.is_finished())
             .unwrap_or(false);
-        let stream_unhealthy = self.worker_handle.is_some()
-            && !self.stream_healthy.load(Ordering::Acquire);
-        if worker_finished || stream_unhealthy {
+        let stream_healthy = self.stream_healthy.load(Ordering::Acquire);
+        let last_callback_ms = self.last_stream_callback_ms.load(Ordering::Acquire);
+        let callback_age_ms = if last_callback_ms == 0 {
+            None
+        } else {
+            Some(now_millis().saturating_sub(last_callback_ms))
+        };
+        let stream_unhealthy = self.worker_handle.is_some() && !stream_healthy;
+        let stream_stalled = self.worker_handle.is_some()
+            && callback_age_ms
+                .map(|age| age > STREAM_HEARTBEAT_MAX_AGE_MS)
+                .unwrap_or(false);
+        if worker_finished || stream_unhealthy || stream_stalled {
             log::warn!(
-                "[Capture] Recycling stale capture before open(): worker_finished={}, stream_healthy={}",
+                "[Capture] Recycling stale capture before open(): worker_finished={}, stream_healthy={}, callback_age_ms={:?}",
                 worker_finished,
-                self.stream_healthy.load(Ordering::Acquire)
+                stream_healthy,
+                callback_age_ms
             );
             self.close()?;
         }
@@ -357,7 +387,9 @@ impl AudioCapture {
         let vad = self.vad.clone();
         let app_handle = self.app_handle.clone();
         let stream_healthy = self.stream_healthy.clone();
+        let last_stream_callback_ms = self.last_stream_callback_ms.clone();
         stream_healthy.store(false, Ordering::Release);
+        last_stream_callback_ms.store(0, Ordering::Release);
 
         let worker = std::thread::spawn(move || {
             let stop_flag = Arc::new(AtomicBool::new(false));
@@ -386,6 +418,7 @@ impl AudioCapture {
                         channels,
                         stop_flag_for_stream.clone(),
                         stream_healthy.clone(),
+                        last_stream_callback_ms.clone(),
                     )
                     .map_err(|e| format!("Failed to build input stream: {e}"))?,
                     cpal::SampleFormat::I32 => AudioCapture::build_stream::<i32>(
@@ -395,6 +428,7 @@ impl AudioCapture {
                         channels,
                         stop_flag_for_stream.clone(),
                         stream_healthy.clone(),
+                        last_stream_callback_ms.clone(),
                     )
                     .map_err(|e| format!("Failed to build input stream: {e}"))?,
                     cpal::SampleFormat::F32 => AudioCapture::build_stream::<f32>(
@@ -404,6 +438,7 @@ impl AudioCapture {
                         channels,
                         stop_flag_for_stream.clone(),
                         stream_healthy.clone(),
+                        last_stream_callback_ms.clone(),
                     )
                     .map_err(|e| format!("Failed to build input stream: {e}"))?,
                     sample_format => {
@@ -414,7 +449,29 @@ impl AudioCapture {
                 stream
                     .play()
                     .map_err(|e| format!("Failed to start microphone stream: {e}"))?;
-                stream_healthy.store(true, Ordering::Release);
+
+                // Do not trust play() alone. WASAPI can accept play() while the
+                // input endpoint is stalled and never deliver a single callback.
+                let first_callback_wait = Instant::now();
+                while last_stream_callback_ms.load(Ordering::Acquire) == 0
+                    && first_callback_wait.elapsed()
+                        < Duration::from_millis(FIRST_AUDIO_CALLBACK_TIMEOUT_MS)
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+
+                if last_stream_callback_ms.load(Ordering::Acquire) == 0 {
+                    stream_healthy.store(false, Ordering::Release);
+                    return Err(format!(
+                        "Microphone stream started but produced no audio callbacks within {}ms",
+                        FIRST_AUDIO_CALLBACK_TIMEOUT_MS
+                    ));
+                }
+
+                log::info!(
+                    "[Capture] First microphone callback received after {}ms",
+                    first_callback_wait.elapsed().as_millis()
+                );
 
                 Ok((stream, sample_rate))
             })();
@@ -461,6 +518,14 @@ impl AudioCapture {
         if !self.stream_healthy.load(Ordering::Acquire) {
             return Err(anyhow::anyhow!(
                 "Microphone stream is unhealthy; capture must be reopened"
+            ));
+        }
+        let last_callback_ms = self.last_stream_callback_ms.load(Ordering::Acquire);
+        let callback_age_ms = now_millis().saturating_sub(last_callback_ms);
+        if last_callback_ms == 0 || callback_age_ms > STREAM_HEARTBEAT_MAX_AGE_MS {
+            return Err(anyhow::anyhow!(
+                "Microphone stream is not delivering audio callbacks (last callback {}ms ago)",
+                callback_age_ms
             ));
         }
         log::info!("[TIMING] [Capture] AudioCapture::start() 入口 - at: {}ms (from start: 0ms)", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
@@ -520,17 +585,25 @@ impl AudioCapture {
             let _ = h.join();
         }
         self.stream_healthy.store(false, Ordering::Release);
+        self.last_stream_callback_ms.store(0, Ordering::Release);
         self.device = None;
         Ok(())
     }
 
     /// Check if microphone is open and ready
     pub fn is_open(&self) -> bool {
-        self.worker_handle
+        let worker_alive = self
+            .worker_handle
             .as_ref()
             .map(|handle| !handle.is_finished())
-            .unwrap_or(false)
+            .unwrap_or(false);
+        let last_callback_ms = self.last_stream_callback_ms.load(Ordering::Acquire);
+        let callback_recent = last_callback_ms != 0
+            && now_millis().saturating_sub(last_callback_ms) <= STREAM_HEARTBEAT_MAX_AGE_MS;
+
+        worker_alive
             && self.stream_healthy.load(Ordering::Acquire)
+            && callback_recent
     }
 
     /// Set streaming transcription mode
@@ -550,6 +623,7 @@ impl AudioCapture {
         channels: usize,
         stop_flag: Arc<AtomicBool>,
         stream_healthy: Arc<AtomicBool>,
+        last_stream_callback_ms: Arc<AtomicU64>,
     ) -> Result<cpal::Stream, cpal::BuildStreamError>
     where
         T: Sample + SizedSample + Send + 'static,
@@ -559,6 +633,9 @@ impl AudioCapture {
         let mut eos_sent = false;
 
         let stream_cb = move |data: &[T], _: &cpal::InputCallbackInfo| {
+            last_stream_callback_ms.store(now_millis(), Ordering::Release);
+            stream_healthy.store(true, Ordering::Release);
+
             if stop_flag.load(Ordering::Relaxed) {
                 if !eos_sent {
                     let _ = sample_tx.send(AudioChunk::EndOfStream);
