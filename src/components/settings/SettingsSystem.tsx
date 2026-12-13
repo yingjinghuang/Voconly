@@ -29,6 +29,7 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [diagnosticCopied, setDiagnosticCopied] = useState(false);
 
   // Microphone state
   const [microphones, setMicrophones] = useState<MicrophoneDevice[]>([]);
@@ -85,6 +86,30 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
     } catch (err) {
       log.error(`Failed to open log directory: ${err}`);
       setError(t('settings.system.openLogDirError'));
+    }
+  };
+
+  const handleCopyRecordingDiagnostic = async () => {
+    try {
+      const diagnostic = await invoke<{
+        timestamp: string;
+        stage: string;
+        sceneId?: string | null;
+        message: string;
+      }>('get_recording_diagnostic');
+      const text = [
+        `Voconly recording diagnostic`,
+        `timestamp: ${diagnostic.timestamp}`,
+        `stage: ${diagnostic.stage}`,
+        `scene: ${diagnostic.sceneId || '-'}`,
+        `message: ${diagnostic.message}`,
+      ].join('\n');
+      await navigator.clipboard.writeText(text);
+      setDiagnosticCopied(true);
+      window.setTimeout(() => setDiagnosticCopied(false), 1800);
+    } catch (err) {
+      log.error(`Failed to copy recording diagnostic: ${err}`);
+      setError(String(err));
     }
   };
 
@@ -414,6 +439,20 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
           </button>
         </div>
 
+      </div>
+
+      <div className="mt-6 flex items-center justify-between p-4 rounded-xl border border-gray-200 bg-white">
+        <div>
+          <p className="font-semibold text-sm text-gray-900">{t('settings.system.recordingDiagnostic')}</p>
+          <p className="text-xs text-gray-500 mt-1">{t('settings.system.recordingDiagnosticDesc')}</p>
+        </div>
+        <button
+          type="button"
+          onClick={handleCopyRecordingDiagnostic}
+          className="px-3 py-2 bg-gray-900 hover:bg-gray-800 rounded-lg text-xs font-semibold text-white transition-colors"
+        >
+          {diagnosticCopied ? t('settings.system.diagnosticCopied') : t('settings.system.copyDiagnostic')}
+        </button>
       </div>
 
       {/* Info card */}
