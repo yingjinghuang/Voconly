@@ -20,6 +20,7 @@ interface SceneFormProps {
 
 // 内置提示词类型
 const BUILTIN_PROMPT_TYPES = [
+  { id: 'noPolish', labelKey: 'llmConfig.promptTypes.noPolish' },
   { id: 'lightPolish', labelKey: 'llmConfig.promptTypes.lightPolish' },
   { id: 'translate', labelKey: 'llmConfig.promptTypes.translate' },
   { id: 'optimizePrompt', labelKey: 'llmConfig.promptTypes.optimizePrompt' },
@@ -452,7 +453,11 @@ export default function SceneForm({
                 })),
               ]}
             />
-            <p className="mt-1.5 text-xs text-gray-500">{t('sceneForm.promptTypeHint')}</p>
+            <p className="mt-1.5 text-xs text-gray-500">
+              {promptType === 'noPolish'
+                ? t('sceneForm.noPolishHint')
+                : t('sceneForm.promptTypeHint')}
+            </p>
           </div>
 
           {/* Action Buttons */}

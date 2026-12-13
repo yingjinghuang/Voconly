@@ -1163,7 +1163,10 @@ function App() {
       const hasGlobalLlm = config?.globalModelConfig?.llm?.providerId && config?.globalModelConfig?.llm?.model;
       const llmEnabled = config?.globalModelConfig?.llm?.enabled !== false; // 默认启用
       const currentScene = config?.scenes.find(s => s.id === scene.id);
-      const hasPrompt = currentScene?.promptType || currentScene?.customPrompt;
+      // "noPolish" is a true raw-output mode: ASR result goes straight to delivery.
+      // It must not call the LLM at all (unlike a prompt that merely asks the LLM not to edit).
+      const isNoPolishScene = currentScene?.promptType === 'noPolish' && !currentScene?.customPrompt;
+      const hasPrompt = !isNoPolishScene && (currentScene?.promptType || currentScene?.customPrompt);
       const hasLlmProfile = !!(hasGlobalLlm && llmEnabled && hasPrompt);
       const llmModelId = config?.globalModelConfig?.llm?.model || undefined;
 
@@ -1344,8 +1347,10 @@ function App() {
           llmResult = { processed: false, text: recognizedText };
         }
       } else {
-        // 没有 LLM 配置或双击跳过，使用原文
-        if (shouldSkipLlm) {
+        // 不润色场景、没有 LLM 配置或双击跳过时，直接使用 ASR 原文。
+        if (isNoPolishScene) {
+          log.info('No-polish scene selected; delivering raw ASR text without invoking LLM');
+        } else if (shouldSkipLlm) {
           log.info('LLM skipped due to double-tap');
         } else {
           log.info('LLM not configured for this scene, skipping');

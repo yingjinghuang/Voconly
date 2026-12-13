@@ -607,14 +607,16 @@
     "refreshFailed": "Refresh failed",
     "loadModelsFailed": "Failed to load model list",
     "promptTypes": {
+      "noPolish": "No Polish",
       "lightPolish": "Light Polish",
       "translate": "Translate",
       "optimizePrompt": "Optimize Prompt",
-      "professionalPolish": "Professional Polish",
+      "professionalPolish": "Deep Polish",
       "meetingSecretary": "Meeting Secretary",
       "custom": "Custom"
     },
     "promptTypeDescs": {
+      "noPolish": "Output the speech recognition result directly without calling the LLM",
       "lightPolish": "Fix typos and punctuation, keep original meaning",
       "translate": "Translate speech to target language",
       "optimizePrompt": "Optimize user prompts and improve prompt quality",
@@ -665,7 +667,8 @@
     "idleTimeout": "Idle",
     "autoUnloadAfter": "then auto-unload",
     "enableScene": "Enable this scene",
-    "promptTypeHint": "Select the prompt type for this scene, will be applied during LLM post-processing",
+    "promptTypeHint": "Choose the post-processing mode for this scene; Light/Deep Polish calls the LLM",
+    "noPolishHint": "Output the ASR result directly without calling the LLM; fastest for simple short phrases",
     "minutes": {
       "1": "1 min",
       "3": "3 min",
