@@ -3,7 +3,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use log::{debug, error, info, warn};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::panic;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,8 +67,6 @@ use utils::downloader::{
     get_downloading_model_ids, get_model_storage_path_cmd, invalidate_asr_models_cache,
 };
 
-/// Double-tap detection time window (ms)
-const DOUBLE_TAP_WINDOW_MS: u64 = 300;
 
 // Store registered shortcuts and debounce times
 struct AppState {
@@ -77,9 +74,6 @@ struct AppState {
     tray: Mutex<Option<TrayIcon>>,
     float_panel_shown: Mutex<bool>,
     audio_capture: Mutex<Option<AudioCapture>>,
-    /// Tracks pending shortcut triggers for double-tap detection
-    /// scene_id -> (first_trigger_time, pending_thread_handle)
-    shortcut_pending: Mutex<HashMap<String, Instant>>,
     // Mutex to serialize clipboard operations (Windows clipboard is single-access)
     clipboard_lock: Mutex<()>,
     // Streaming mode setting (persisted across AudioCapture lifecycle)
@@ -143,100 +137,14 @@ async fn register_shortcut(
         shortcut
     );
 
-    // Register the shortcut with callback
+    // Register the shortcut with callback. Each press is a direct toggle.
+    // The old double-tap/skip-LLM state machine has been removed because
+    // No-Polish is now represented by its own Scene/shortcut.
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
-                let now = Instant::now();
-
-                // Check for double-tap and handle debounce
-                match app.try_state::<AppState>() {
-                    Some(state) => {
-                        // Check if currently recording using the dedicated flag
-                        let is_recording = {
-                            match state.is_recording.lock() {
-                                Ok(guard) => *guard,
-                                Err(_) => false,
-                            }
-                        };
-
-                        if !is_recording {
-                            // Not recording: start recording immediately, no need to wait for double-tap
-                            info!("Shortcut pressed while idle, emitting immediately (scene: {})", scene_id_clone);
-                            emit_shortcut_event(app, &scene_id_clone, false);
-                            return;  // Skip double-tap detection for starting recording
-                        }
-
-                        // Currently recording: check for double-tap (to skip LLM)
-                        info!("[SHORTCUT] Recording in progress, checking for double-tap (scene: {}, time: {:?})", scene_id_clone, now);
-                        let is_double_tap = {
-                            match state.shortcut_pending.lock() {
-                                Ok(mut pending_map) => {
-                                    let result = match pending_map.get(&scene_id_clone) {
-                                        Some(first_time) => {
-                                            let elapsed = now.duration_since(*first_time);
-                                            info!("[SHORTCUT] Found pending first tap at {:?}, elapsed: {}ms", first_time, elapsed.as_millis());
-                                            if elapsed.as_millis() < DOUBLE_TAP_WINDOW_MS as u128 {
-                                                // Double-tap detected! Remove pending entry
-                                                pending_map.remove(&scene_id_clone);
-                                                info!("[SHORTCUT] Double-tap DETECTED for scene: {} (elapsed: {}ms < {}ms window), will emit skip_llm=true",
-                                                    scene_id_clone, elapsed.as_millis(), DOUBLE_TAP_WINDOW_MS);
-                                                true
-                                            } else {
-                                                info!("[SHORTCUT] First tap too old ({}ms >= {}ms), treating as new single-tap", elapsed.as_millis(), DOUBLE_TAP_WINDOW_MS);
-                                                false
-                                            }
-                                        }
-                                        None => {
-                                            info!("[SHORTCUT] No pending first tap found, this is first tap");
-                                            false
-                                        }
-                                    };
-                                    result
-                                }
-                                Err(_) => false,
-                            }
-                        };
-
-                        if is_double_tap {
-                            // Double-tap: emit skip_llm=true immediately
-                            info!("[SHORTCUT] Emitting shortcut-triggered with skip_llm=true (double-tap)");
-                            emit_shortcut_event(app, &scene_id_clone, true);
-                        } else {
-                            // Record this as first trigger (potential single-tap)
-                            info!("[SHORTCUT] Recording first tap for scene: {} at {:?}, will emit skip_llm=false after {}ms if no double-tap",
-                                scene_id_clone, now, DOUBLE_TAP_WINDOW_MS);
-                            if let Ok(mut pending_map) = state.shortcut_pending.lock() {
-                                pending_map.insert(scene_id_clone.clone(), now);
-                            }
-
-                            // Spawn a delayed task to emit skip_llm=false after DOUBLE_TAP_WINDOW_MS
-                            let app_for_thread = app.clone();
-                            let scene_for_thread = scene_id_clone.clone();
-                            thread::spawn(move || {
-                                thread::sleep(Duration::from_millis(DOUBLE_TAP_WINDOW_MS));
-
-                                // Check if this trigger is still pending (no double-tap occurred)
-                                if let Some(state) = app_for_thread.try_state::<AppState>() {
-                                    if let Ok(mut pending_map) = state.shortcut_pending.lock() {
-                                        if pending_map.contains_key(&scene_for_thread) {
-                                            // Still pending, emit as single-tap (skip_llm=false)
-                                            pending_map.remove(&scene_for_thread);
-                                            info!("Single-tap confirmed for scene: {}, emitting skip_llm=false", scene_for_thread);
-                                            emit_shortcut_event(&app_for_thread, &scene_for_thread, false);
-                                        } else {
-                                            // Was consumed by double-tap, do nothing
-                                            info!("Trigger for scene: {} was consumed by double-tap, skipping delayed emit", scene_for_thread);
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    None => {
-                        error!("Failed to get AppState for scene: {}", scene_id_clone);
-                    }
-                };
+                info!("[SHORTCUT] Direct toggle for scene: {}", scene_id_clone);
+                emit_shortcut_event(app, &scene_id_clone, false);
             }
         })
         .map_err(|e| {
@@ -2224,7 +2132,6 @@ fn main() {
             tray: Mutex::new(None),
             float_panel_shown: Mutex::new(false),
             audio_capture: Mutex::new(None),
-            shortcut_pending: Mutex::new(HashMap::new()),
             clipboard_lock: Mutex::new(()),
             streaming_mode: Mutex::new(true), // 分段转录默认值，实际值从配置读取
             esc_cancel_registered: Mutex::new(false),
