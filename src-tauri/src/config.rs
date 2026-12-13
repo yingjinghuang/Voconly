@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use crate::backends::{BackendType, LoadStrategy};
 use crate::dictionary::UserDictionary;
 use crate::llm::{LlmConfig, LlmProfile, LlmProviderConfig, LlmProviderInstance, UserPromptPresets};
+#[cfg(feature = "local-asr")]
 use crate::model_manager::ModelManager;
 use crate::paths::{config_file_path, models_dir};
 use crate::presets::DownloadSourceInfo;
@@ -342,6 +343,7 @@ impl Default for DownloadCancelManager {
 
 /// Application state with ModelManager and ASR Models Cache
 pub struct AppServices {
+    #[cfg(feature = "local-asr")]
     pub model_manager: Arc<Mutex<Option<ModelManager>>>,
     pub config: Arc<Mutex<AppConfig>>,
     /// ASR 模型缓存（避免重复文件系统扫描）
