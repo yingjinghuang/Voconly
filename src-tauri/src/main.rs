@@ -83,6 +83,45 @@ struct AppState {
     preview_window_visible: Mutex<bool>,
     // 独立的录音状态标志（区分 "已预加载VAD" 和 "正在录音"）
     is_recording: Mutex<bool>,
+    // 最近一次录音链路诊断，便于复制给维护者定位问题。
+    last_recording_diagnostic: Mutex<RecordingDiagnostic>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordingDiagnostic {
+    timestamp: String,
+    stage: String,
+    scene_id: Option<String>,
+    message: String,
+}
+
+fn update_recording_diagnostic(
+    app: &AppHandle,
+    stage: &str,
+    scene_id: Option<&str>,
+    message: impl Into<String>,
+) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut diagnostic) = state.last_recording_diagnostic.lock() {
+            *diagnostic = RecordingDiagnostic {
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                stage: stage.to_string(),
+                scene_id: scene_id.map(str::to_string),
+                message: message.into(),
+            };
+        }
+    }
+}
+
+#[tauri::command]
+fn get_recording_diagnostic(app: AppHandle) -> Result<RecordingDiagnostic, String> {
+    let state = app.state::<AppState>();
+    state
+        .last_recording_diagnostic
+        .lock()
+        .map(|value| value.clone())
+        .map_err(|e| e.to_string())
 }
 
 /// Shortcut trigger event payload with skip_llm flag
@@ -1393,6 +1432,7 @@ async fn is_autostart_enabled() -> Result<bool, String> {
 async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), String> {
     let start_time = std::time::Instant::now();
     info!("[TIMING] [Main] start_vad_recording 命令入口 - at: {}ms (from start: 0ms)", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
+    update_recording_diagnostic(&app, "starting", Some(&scene_id), "Shortcut accepted; preparing VAD and microphone");
 
     // Get VAD model path from Application directory
     let vad_model_path = resolve_resource_path("resources/models/silero_vad_v6.2.1_16k.onnx")?;
@@ -1422,6 +1462,7 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
             None => {
                 let new_capture = AudioCapture::new(app.clone(), vad_model_path.to_str().unwrap())
                     .map_err(|e| format!("Failed to create AudioCapture: {}", e))?;
+                update_recording_diagnostic(&app, "vad_ready", Some(&scene_id), "Silero VAD session ready");
                 *capture_guard = Some(new_capture);
                 capture_guard.as_mut().unwrap()
             }
@@ -1441,6 +1482,12 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
             .open()
             .map_err(|e| format!("Failed to open microphone: {}", e))?;
         info!("[TIMING] [Main] 调用 capture.open() 后 - elapsed: {}ms (open耗时: {}ms)", start_time.elapsed().as_millis(), open_start.elapsed().as_millis());
+        update_recording_diagnostic(
+            &app,
+            "microphone_ready",
+            Some(&scene_id),
+            format!("Microphone opened and delivered first audio callback in {}ms", open_start.elapsed().as_millis()),
+        );
 
         if streaming_enabled {
             capture
@@ -1458,6 +1505,7 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
     })();
 
     if let Err(error) = start_result {
+        update_recording_diagnostic(&app, "start_failed", Some(&scene_id), error.clone());
         warn!("[Capture] Recording start failed; resetting audio capture for self-recovery: {}", error);
         if let Some(capture) = capture_guard.as_mut() {
             let _ = capture.cancel();
@@ -1475,6 +1523,13 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
         let mut is_recording_guard = state.is_recording.lock().map_err(|e| e.to_string())?;
         *is_recording_guard = true;
     }
+
+    update_recording_diagnostic(
+        &app,
+        "recording",
+        Some(&scene_id),
+        format!("Recording active; startup took {}ms", start_time.elapsed().as_millis()),
+    );
 
     // 发送录音开始事件，让前端立即显示波浪动画
     if let Err(e) = app.emit("recording-started", ()) {
@@ -1557,6 +1612,7 @@ async fn preinit_audio_capture(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
     info!("[Capture] Stopping VAD recording...");
+    update_recording_diagnostic(&app, "stopping", None, "Stop shortcut accepted");
 
     let state = app.state::<AppState>();
 
@@ -1602,6 +1658,12 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
     // If stop or close failed, discard the capture so a later start creates a
     // completely fresh audio worker. Preserve the loaded capture only on success.
     if samples_result.is_err() || close_result.is_err() {
+        let detail = format!(
+            "stop={:?}; close={:?}",
+            samples_result.as_ref().err(),
+            close_result.as_ref().err()
+        );
+        update_recording_diagnostic(&app, "stop_failed", None, detail);
         warn!("[Capture] Stop/close failed; discarding audio capture for self-recovery");
         *capture_guard = None;
     }
@@ -1624,6 +1686,12 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
 
     // 流式模式下音频已通过流式转录处理
     if is_streaming_mode {
+        update_recording_diagnostic(
+            &app,
+            "stopped",
+            None,
+            format!("Recording stopped cleanly; {:.2}s captured", duration_secs),
+        );
         info!("[Capture] Streaming mode: audio already processed");
         return Ok(());
     }
@@ -1633,6 +1701,12 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
         return Err("No audio recorded".to_string());
     }
 
+    update_recording_diagnostic(
+        &app,
+        "stopped",
+        None,
+        format!("Recording stopped cleanly; {:.2}s captured", duration_secs),
+    );
     info!("[Capture] Recording stopped successfully");
     Ok(())
 }
@@ -1641,6 +1715,7 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn cancel_recording(app: AppHandle) -> Result<(), String> {
     info!("[Capture] Cancelling VAD recording...");
+    update_recording_diagnostic(&app, "cancelled", None, "Recording cancelled by user");
 
     let state = app.state::<AppState>();
     let mut capture_guard = state.audio_capture.lock().map_err(|e| e.to_string())?;
@@ -2135,6 +2210,12 @@ fn main() {
             preview_text: Mutex::new(String::new()),
             preview_window_visible: Mutex::new(false),
             is_recording: Mutex::new(false),
+            last_recording_diagnostic: Mutex::new(RecordingDiagnostic {
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                stage: "idle".to_string(),
+                scene_id: None,
+                message: "No recording attempt yet".to_string(),
+            }),
         })
         .manage(app_services)
         .manage(performance_state)
@@ -2201,6 +2282,7 @@ fn main() {
             cancel_recording,
             set_streaming_mode,
             preinit_audio_capture,
+            get_recording_diagnostic,
             // ESC cancel shortcut commands
             register_esc_cancel,
             unregister_esc_cancel,
