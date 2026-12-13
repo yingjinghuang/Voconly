@@ -41,15 +41,14 @@ once_cell = "1"
 indexmap = { version = "2", features = ["serde"] }
 ferrous-opencc = "0.2.3"
 async-trait = "0.1"
-sysinfo = "0.30"
+sysinfo = { version = "0.30", optional = true }
 cpal = "0.15"
 ndarray = "0.17"
 rubato = "4"
 audioadapter-buffers = "4"
 anyhow = "1"
 ort = "=2.0.0-rc.15"
-# Windows 上启用 DirectML GPU 加速 + Whisper
-zip = "2"
+zip = { version = "2", optional = true }
 
 # transcribe-cpp: GGUF ASR 模型支持（Qwen3-ASR、Whisper、Voxtral 等）
 # 统一的 GGUF 模型加载和推理，支持 GPU 加速
@@ -60,7 +59,7 @@ hf-hub = { version = "0.3", features = ["tokio"], optional = true }
 
 [features]
 default = []
-local-asr = ["dep:transcribe-cpp", "dep:hf-hub"]
+local-asr = ["dep:transcribe-cpp", "dep:hf-hub", "dep:zip", "dep:sysinfo"]
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
