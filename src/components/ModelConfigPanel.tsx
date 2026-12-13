@@ -10,7 +10,7 @@ const log = createLogger('CloudAsrConfig');
 interface ModelConfigPanelProps {
   onConfigUpdate?: () => void;
   downloadStates?: Record<string, unknown>;
-  onDownload?: (model: unknown) => void;
+  onDownload?: (model: any) => void;
   onDownloadCancel?: (modelId: string) => void;
   modelQuantPrefs?: Record<string, string>;
   onQuantPrefChange?: (modelId: string, quant: string) => void | Promise<void>;
