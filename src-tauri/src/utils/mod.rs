@@ -1,6 +1,8 @@
 // Utils module
 
+#[cfg(feature = "local-asr")]
 pub mod downloader;
+#[cfg(feature = "local-asr")]
 pub mod hf_cache;
 pub mod quant;
 
