@@ -162,7 +162,7 @@ fn default_asr_api_timeout() -> u64 {
 impl Default for AsrApiConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             base_url: default_asr_api_base_url(),
             model: default_asr_api_model(),
             api_key: None,
@@ -470,7 +470,7 @@ pub struct AppConfig {
     #[serde(default)]
     pub global_model_config: GlobalModelConfig,
 
-    /// 可选远程 ASR API；启用时绕过本地 ASR 模型。
+    /// Personal 版的唯一 ASR 路径：远程 speech-to-text API。
     #[serde(default)]
     pub asr_api: AsrApiConfig,
 
@@ -794,8 +794,14 @@ pub fn load_config() -> Result<LoadConfigResult, String> {
     // 数据迁移：添加新场景（optimizePrompt）
     let migrated_scenes = migrate_add_optimize_prompt_scene(&mut config);
 
+    // Personal build is cloud-only. Preserve the user's API endpoint/key/model,
+    // but force the API path on so stale "local ASR" settings cannot route into
+    // removed functionality.
+    let migrated_cloud_asr = !config.asr_api.enabled;
+    config.asr_api.enabled = true;
+
     // 如果发生了迁移，保存配置文件
-    if migrated_model_refs || migrated_prompt_types || migrated_llm_config || migrated_scenes {
+    if migrated_model_refs || migrated_prompt_types || migrated_llm_config || migrated_scenes || migrated_cloud_asr {
         log::info!("[Config] Migration occurred, saving updated config");
         let config_content = serde_json::to_string_pretty(&config)
             .map_err(|e| format!("Failed to serialize config: {}", e))?;
