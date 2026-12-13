@@ -624,14 +624,16 @@
     "refreshFailed": "刷新失败",
     "loadModelsFailed": "加载模型列表失败",
     "promptTypes": {
+      "noPolish": "不润色",
       "lightPolish": "轻度润色",
       "translate": "翻译",
       "optimizePrompt": "优化提示词",
-      "professionalPolish": "专业润色",
+      "professionalPolish": "深度润色",
       "meetingSecretary": "会议秘书",
       "custom": "自定义"
     },
     "promptTypeDescs": {
+      "noPolish": "直接输出语音识别结果，不调用 LLM",
       "lightPolish": "修正错别字和标点，保持原意",
       "translate": "将语音翻译成目标语言",
       "optimizePrompt": "优化用户提示词，提升提示词质量",
@@ -682,7 +684,8 @@
     "idleTimeout": "空闲",
     "autoUnloadAfter": "后自动卸载",
     "enableScene": "启用此场景",
-    "promptTypeHint": "选择场景使用的提示词类型，将在 LLM 后处理时应用",
+    "promptTypeHint": "选择该场景的后处理方式；轻度/深度润色会调用 LLM",
+    "noPolishHint": "直接输出 ASR 识别结果，不调用 LLM，适合简单短句，速度最快",
     "minutes": {
       "1": "1分钟",
       "3": "3分钟",
