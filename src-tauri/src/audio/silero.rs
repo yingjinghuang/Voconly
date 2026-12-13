@@ -207,3 +207,24 @@ impl VoiceActivityDetector for SileroVad {
         self.in_speech = false;
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiple_silero_sessions_share_one_ort_environment() {
+        let model_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("models")
+            .join("silero_vad_v6.2.1_16k.onnx");
+
+        let first = SileroVad::new(&model_path, 0.5, 0.35)
+            .expect("first Silero session should initialize");
+        let second = SileroVad::new(&model_path, 0.5, 0.35)
+            .expect("second Silero session should reuse the process-global ORT environment");
+
+        drop((first, second));
+    }
+}
