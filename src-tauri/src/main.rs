@@ -1164,7 +1164,8 @@ async fn set_float_panel_height(
     }
 }
 
-/// Open the model folder in file explorer
+/// Open the model folder in file explorer (legacy local-ASR builds only).
+#[cfg(feature = "local-asr")]
 #[tauri::command]
 async fn open_model_folder(model_id: String) -> Result<(), String> {
     // 使用统一辅助函数获取正确路径
