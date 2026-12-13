@@ -1666,6 +1666,10 @@ export default function FloatPanelApp() {
   }
 
   const statusConfig = getStatusConfig(state.status, t, state.skipLlm, isAudioBuffered, state.processingPhase);
+  const displayedStatusText =
+    isMicrophoneInitializing && state.status === 'recording'
+      ? t('transcribe.status.initializing')
+      : statusConfig.text;
   const showWaveform = state.status === 'recording';
   const waveformActive = voiceDetected && state.status === 'recording';
   const showProgress = state.status === 'transcribing';
@@ -1828,7 +1832,7 @@ export default function FloatPanelApp() {
               )}
             <div className="status-row">
               <span className={`status-dot ${actualDotClass}`} />
-              <span className={`status-text ${statusTextClass}`} title={statusConfig.text}>{statusConfig.text}</span>
+              <span className={`status-text ${statusTextClass}`} title={displayedStatusText}>{displayedStatusText}</span>
             </div>
             {showWaveform && <Waveform isActive={waveformActive} isUnavailable={isWaveformUnavailable} />}
             {showRecordingControls && (
