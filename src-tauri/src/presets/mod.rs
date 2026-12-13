@@ -7,6 +7,7 @@
 //! represent both types, maintaining backward compatibility with existing JSON configs.
 
 mod asr;
+#[cfg(feature = "local-asr")]
 mod asr_scanner;
 mod llm;
 
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub use asr::get_asr_presets;
+#[cfg(feature = "local-asr")]
 pub use asr_scanner::scan_available_asr_models;
 pub use llm::get_llm_presets;
 

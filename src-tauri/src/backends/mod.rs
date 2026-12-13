@@ -137,6 +137,7 @@ pub trait SpeechBackend: Send + Sync {
 ///
 /// 此 trait 包含泛型方法，因此不能作为 dyn trait 使用。
 /// 在需要流式转录时，通过后端类型判断并调用具体类型的实现。
+#[cfg(feature = "local-asr")]
 pub trait StreamingBackend: Send {
     /// 在 Session 上执行流式操作（由 worker 线程调用）
     ///
@@ -150,14 +151,17 @@ pub trait StreamingBackend: Send {
 }
 
 /// TranscribeCpp backend implementation (GGUF ASR models)
+#[cfg(feature = "local-asr")]
 pub mod transcribe_cpp;
+#[cfg(feature = "local-asr")]
 pub use transcribe_cpp::{init_transcribe_cpp_backend, TranscribeCppBackend};
 
-/// GGUF metadata parser
+/// Legacy GGUF helpers are compiled only when local ASR is explicitly enabled.
+#[cfg(feature = "local-asr")]
 pub mod gguf_meta;
-
-/// GGUF capabilities detection for GGUF ASR models
+#[cfg(feature = "local-asr")]
 pub mod gguf_capabilities;
+#[cfg(feature = "local-asr")]
 pub use gguf_capabilities::{
     get_architecture_capabilities, probe_gguf_capabilities, Compatibility, GgufCapabilities,
     KNOWN_ARCHES,

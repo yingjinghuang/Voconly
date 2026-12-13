@@ -14,10 +14,29 @@
     "home": "Home",
     "memory": "History Records",
     "file": "File Transcription",
-    "models": "Voice Models",
+    "models": "Speech Recognition",
     "provider": "AI Services",
     "dictionary": "Dictionary",
     "settings": "Settings"
+  },
+  "personalHome": {
+    "eyebrow": "VOCONLY PERSONAL",
+    "title": "Voice input status",
+    "subtitle": "Cloud-first · Personal Windows edition",
+    "asrIssue": "Speech recognition service issue",
+    "cloudAsr": "Cloud ASR",
+    "polishLlm": "Polishing service",
+    "notConfigured": "Not configured",
+    "llmOptional": "No Polish does not require the LLM",
+    "modes": "Voice input modes",
+    "modesHint": "Each mode has its own shortcut; press once to start and once to stop",
+    "editShortcuts": "Edit shortcuts",
+    "noModes": "No voice input modes are enabled yet",
+    "today": "Today",
+    "totalRecords": "Total entries",
+    "totalWords": "Total words",
+    "voiceTime": "Voice time",
+    "cloudOnlyNote": "Personal edition uses Cloud ASR only. Local ASR, GGUF, Vulkan and model downloads are removed. Silero VAD is retained only for live recording segmentation."
   },
   "settings": {
     "title": "Settings",
@@ -72,7 +91,11 @@
       "outputScript": "Chinese Output Script",
       "outputScriptDesc": "Transcription results output in Simplified Chinese by default, switch to Traditional Chinese if needed",
       "outputScriptZhCN": "Simplified Chinese",
-      "outputScriptZhTW": "Traditional Chinese"
+      "outputScriptZhTW": "Traditional Chinese",
+      "recordingDiagnostic": "Last recording diagnostic",
+      "recordingDiagnosticDesc": "Copy the latest recording start/stop state for direct troubleshooting.",
+      "copyDiagnostic": "Copy diagnostic",
+      "diagnosticCopied": "Copied"
     },
     "prompt": {
       "title": "Scene Prompt Management",
@@ -441,7 +464,7 @@
     "modelFileNotFound": "Model file not found",
     "modelFileNotFoundDesc": "The model file has been removed, please re-download",
     "apiAsrTitle": "API Speech Recognition",
-    "apiAsrSubtitle": "Optional remote speech-to-text. When enabled, no downloaded local ASR model is required.",
+    "apiAsrSubtitle": "Personal edition uses remote speech-to-text only; local ASR models are not included.",
     "apiAsrEnable": "Enable API speech recognition",
     "apiAsrDisable": "Disable API speech recognition",
     "apiAsrEnabled": "API speech recognition enabled",
@@ -449,6 +472,7 @@
     "apiAsrBaseUrl": "API URL",
     "apiAsrModel": "Transcription model",
     "apiAsrKey": "API Key",
+    "apiAsrTimeout": "Request timeout (seconds)",
     "apiAsrHint": "Recommended: gpt-transcribe. Custom /audio/transcriptions-compatible endpoints are also supported."
   },
   "dialog": {

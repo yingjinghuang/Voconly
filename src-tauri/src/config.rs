@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use crate::backends::{BackendType, LoadStrategy};
 use crate::dictionary::UserDictionary;
 use crate::llm::{LlmConfig, LlmProfile, LlmProviderConfig, LlmProviderInstance, UserPromptPresets};
+#[cfg(feature = "local-asr")]
 use crate::model_manager::ModelManager;
 use crate::paths::{config_file_path, models_dir};
 use crate::presets::DownloadSourceInfo;
@@ -161,7 +162,7 @@ fn default_asr_api_timeout() -> u64 {
 impl Default for AsrApiConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             base_url: default_asr_api_base_url(),
             model: default_asr_api_model(),
             api_key: None,
@@ -342,6 +343,7 @@ impl Default for DownloadCancelManager {
 
 /// Application state with ModelManager and ASR Models Cache
 pub struct AppServices {
+    #[cfg(feature = "local-asr")]
     pub model_manager: Arc<Mutex<Option<ModelManager>>>,
     pub config: Arc<Mutex<AppConfig>>,
     /// ASR 模型缓存（避免重复文件系统扫描）
@@ -468,7 +470,7 @@ pub struct AppConfig {
     #[serde(default)]
     pub global_model_config: GlobalModelConfig,
 
-    /// 可选远程 ASR API；启用时绕过本地 ASR 模型。
+    /// Personal 版的唯一 ASR 路径：远程 speech-to-text API。
     #[serde(default)]
     pub asr_api: AsrApiConfig,
 
@@ -792,8 +794,14 @@ pub fn load_config() -> Result<LoadConfigResult, String> {
     // 数据迁移：添加新场景（optimizePrompt）
     let migrated_scenes = migrate_add_optimize_prompt_scene(&mut config);
 
+    // Personal build is cloud-only. Preserve the user's API endpoint/key/model,
+    // but force the API path on so stale "local ASR" settings cannot route into
+    // removed functionality.
+    let migrated_cloud_asr = !config.asr_api.enabled;
+    config.asr_api.enabled = true;
+
     // 如果发生了迁移，保存配置文件
-    if migrated_model_refs || migrated_prompt_types || migrated_llm_config || migrated_scenes {
+    if migrated_model_refs || migrated_prompt_types || migrated_llm_config || migrated_scenes || migrated_cloud_asr {
         log::info!("[Config] Migration occurred, saving updated config");
         let config_content = serde_json::to_string_pretty(&config)
             .map_err(|e| format!("Failed to serialize config: {}", e))?;
@@ -1049,17 +1057,7 @@ pub fn save_config_internal(config: &AppConfig, app_services: &AppServices) -> R
         );
     }
 
-    // 配置变更后，清理不再被任何场景使用的模型
-    {
-        let mut model_manager = app_services
-            .model_manager
-            .lock()
-            .map_err(|e| format!("Failed to lock model manager: {}", e))?;
-        if let Some(mgr) = model_manager.as_mut() {
-            mgr.cleanup_unused_models();
-            log::info!("[save_config_internal] 已清理未使用的模型");
-        }
-    }
+    // Personal build has no local model manager to clean up.
 
     Ok(())
 }

@@ -6,12 +6,10 @@ import { mapRawCodeToKeyName, formatShortcut } from '../utils/keyboard';
 // 创建日志记录器
 const log = createLogger('Shortcut');
 
-// 双击检测时间窗口 (ms)
-const DOUBLE_TAP_WINDOW_MS = 300;
 
 interface UseShortcutOptions {
   onShortcutTriggered?: (sceneId: string, skipLlm: boolean) => void;
-  /** 当前是否正在录音（用于双击检测逻辑） */
+  /** 当前是否正在录音（决定快捷键是开始还是结束） */
   isRecording?: boolean;
 }
 
@@ -209,10 +207,7 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
   // 暂停恢复定时器
   const pauseResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 双击检测状态
-  const pendingTriggerRef = useRef<Map<string, { timestamp: number; timerId: number | null }>>(new Map());
-
-  // 最近触发的场景（防止双击后定时器再次触发）
+  // 最近触发的场景：仅用于抑制同一次按键的重复 keydown。
   const recentlyTriggeredRef = useRef<Map<string, number>>(new Map());
 
   // 【组合键优先】待定的单键触发队列
@@ -311,73 +306,28 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
     const pressedKeys = pressedKeysRef.current;
     const expectedKeys = parseShortcutKeys(shortcut);
 
-    // 检查最近是否触发过（防止按键按住时重复触发）
+    // Suppress duplicate keydown events from the same physical press, but do
+    // not delay intentional stop presses. The old 300ms double-tap state
+    // machine has been removed now that No Polish has its own shortcut.
     const recentlyTriggered = recentlyTriggeredRef.current.get(sceneId);
-    if (recentlyTriggered && now - recentlyTriggered < 500) {
-      log.debug(`快捷键最近触发过，忽略: sceneId=${sceneId}`);
+    if (recentlyTriggered && now - recentlyTriggered < 150) {
+      log.debug(`快捷键重复 keydown，忽略: sceneId=${sceneId}`);
       return;
     }
 
-    // 【修复】检查是否精确匹配快捷键（没有额外的键被按下）
-    // 如果当前还按下了其他键，说明这是组合键的一部分，不应触发双击检测
+    // 精确匹配：如果当前还有额外按键，说明这是另一个组合键的一部分。
     const extraKeys = Array.from(pressedKeys).filter(key => !expectedKeys.includes(key));
     if (extraKeys.length > 0) {
       log.debug(`组合键不精确匹配，有额外键按下: ${extraKeys.join('+')}，忽略此触发`);
       return;
     }
 
-    // 检查是否正在录音（使用外部状态）
     const isCurrentlyRecording = externalIsRecordingRef.current;
-    log.info(`[Shortcut] 🎹 handleShortcutMatch: sceneId=${sceneId}, isCurrentlyRecording=${isCurrentlyRecording}`);
-    console.log(`[Shortcut] handleShortcutMatch at ${now}: isRecording=${isCurrentlyRecording}`);
+    log.info(`[Shortcut] toggle scene=${sceneId}, isRecording=${isCurrentlyRecording}`);
 
-    if (!isCurrentlyRecording) {
-      // 不在录音：立即触发开始录音（skipLlm=false）
-      log.info(`[Shortcut] 空闲时按下快捷键，立即开始录音: sceneId=${sceneId}`);
-      recentlyTriggeredRef.current.set(sceneId, now);
-      triggerShortcut(sceneId, false);
-      return;
-    }
-
-    // 正在录音：检查是否是双击
-    const pending = pendingTriggerRef.current.get(sceneId);
-
-    if (pending) {
-      // 已有待处理的触发
-      const elapsed = now - pending.timestamp;
-
-      if (elapsed < DOUBLE_TAP_WINDOW_MS) {
-        // 双击检测：取消待处理的单击，立即触发跳过 LLM
-        if (pending.timerId !== null) {
-          clearTimeout(pending.timerId);
-          pending.timerId = null;
-        }
-        pendingTriggerRef.current.delete(sceneId);
-        // 记录触发时间，防止按键按住时重复触发
-        recentlyTriggeredRef.current.set(sceneId, now);
-        log.debug(`检测到双击，跳过 LLM: sceneId=${sceneId}`);
-        triggerShortcut(sceneId, true);
-        return;
-      }
-    }
-
-    // 记录这次触发，延迟 300ms 后执行（如果没有双击）
-    const timerId = window.setTimeout(() => {
-      const entry = pendingTriggerRef.current.get(sceneId);
-      // 检查是否已被双击处理过
-      if (entry?.timerId === timerId) {
-        pendingTriggerRef.current.delete(sceneId);
-        // 检查最近是否触发过（防止在定时器等待期间已经处理过）
-        const triggered = recentlyTriggeredRef.current.get(sceneId);
-        if (!triggered || Date.now() - triggered >= DOUBLE_TAP_WINDOW_MS) {
-          log.debug(`单击确认，停止录音: sceneId=${sceneId}`);
-          recentlyTriggeredRef.current.set(sceneId, Date.now());
-          triggerShortcut(sceneId, false);
-        }
-      }
-    }, DOUBLE_TAP_WINDOW_MS);
-
-    pendingTriggerRef.current.set(sceneId, { timestamp: now, timerId });
+    recentlyTriggeredRef.current.set(sceneId, now);
+    // skipLlm is permanently false. No-Polish is represented by its own Scene.
+    triggerShortcut(sceneId, false);
   }, [triggerShortcut]);
 
   // 检查是否匹配已注册的快捷键，并返回是否匹配
@@ -729,10 +679,6 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
       isPausedRef.current = true;
       pressedKeysRef.current.clear();
       cancelPendingSingleKey();
-      pendingTriggerRef.current.forEach(entry => {
-        if (entry.timerId !== null) clearTimeout(entry.timerId);
-      });
-      pendingTriggerRef.current.clear();
       void updateBlockRule();
       log.debug('快捷键监听已暂停');
     } else {
@@ -868,13 +814,6 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
         clearTimeout(pauseResumeTimerRef.current);
         pauseResumeTimerRef.current = null;
       }
-      // 清理待处理的定时器
-      for (const [, pending] of pendingTriggerRef.current) {
-        if (pending.timerId !== null) {
-          clearTimeout(pending.timerId);
-        }
-      }
-      pendingTriggerRef.current.clear();
       recentlyTriggeredRef.current.clear();
       // 清理焦点监听
       window.removeEventListener('blur', handleBlur);
@@ -906,7 +845,7 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
  *
  * @param scenes Array of scenes to register shortcuts for
  * @param onShortcutTriggered Callback when any shortcut is triggered (sceneId, skipLlm)
- * @param isRecording Current recording state (used for double-tap detection)
+ * @param isRecording Current recording state used by the toggle workflow
  */
 export function useSceneShortcuts(
   scenes: Scene[],

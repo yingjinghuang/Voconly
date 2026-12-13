@@ -196,26 +196,7 @@ pub fn increment_remind_count() -> Result<u32, String> {
 pub fn exit_app(app_handle: tauri::AppHandle) {
     info!("Exiting application for update installation...");
 
-    // 显式清理 ModelManager（释放模型资源）
-    if let Some(state) = app_handle.try_state::<crate::config::AppServices>() {
-        if let Ok(mut mgr_guard) = state.model_manager.lock() {
-            if let Some(mgr) = mgr_guard.take() {
-                info!("[ExitApp] 清理 ModelManager...");
-                drop(mgr); // 触发所有 LoadedModel.drop -> SpeechBackend 资源释放
-                info!("[ExitApp] ModelManager 已清理");
-            }
-        }
-    }
-
-    // 【macOS Metal 修复】等待 GPU 操作完成
-    // Metal 的 ResidencySet 需要等待所有 GPU 操作完成才能正确销毁
-    // 否则在退出时会触发断言错误：GGML_ASSERT([rsets->data count] == 0)
-    #[cfg(target_os = "macos")]
-    {
-        info!("[ExitApp] 等待 Metal 资源同步...");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        info!("[ExitApp] Metal 资源同步完成");
-    }
+    info!("[ExitApp] Personal build has no local ASR/GPU resources to release");
 
     info!("[ExitApp] 所有资源清理完成，退出应用");
     app_handle.exit(0);

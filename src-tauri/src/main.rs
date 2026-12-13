@@ -3,7 +3,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use log::{debug, error, info, warn};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::panic;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,6 +47,7 @@ mod dictionary;
 mod history;
 mod llm;
 mod log_settings;
+#[cfg(feature = "local-asr")]
 mod model_manager;
 mod paths;
 mod performance;
@@ -63,13 +63,7 @@ use history::{
     get_history_count, load_history, load_history_paged, rebuild_stats, save_history, search_history,
 };
 use paths::resolve_resource_path;
-use utils::downloader::{
-    cancel_model_download, check_model_exists_cmd, download_model_from_url, download_model_with_source,
-    get_downloading_model_ids, get_model_storage_path_cmd, invalidate_asr_models_cache,
-};
 
-/// Double-tap detection time window (ms)
-const DOUBLE_TAP_WINDOW_MS: u64 = 300;
 
 // Store registered shortcuts and debounce times
 struct AppState {
@@ -77,9 +71,6 @@ struct AppState {
     tray: Mutex<Option<TrayIcon>>,
     float_panel_shown: Mutex<bool>,
     audio_capture: Mutex<Option<AudioCapture>>,
-    /// Tracks pending shortcut triggers for double-tap detection
-    /// scene_id -> (first_trigger_time, pending_thread_handle)
-    shortcut_pending: Mutex<HashMap<String, Instant>>,
     // Mutex to serialize clipboard operations (Windows clipboard is single-access)
     clipboard_lock: Mutex<()>,
     // Streaming mode setting (persisted across AudioCapture lifecycle)
@@ -92,6 +83,45 @@ struct AppState {
     preview_window_visible: Mutex<bool>,
     // 独立的录音状态标志（区分 "已预加载VAD" 和 "正在录音"）
     is_recording: Mutex<bool>,
+    // 最近一次录音链路诊断，便于复制给维护者定位问题。
+    last_recording_diagnostic: Mutex<RecordingDiagnostic>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordingDiagnostic {
+    timestamp: String,
+    stage: String,
+    scene_id: Option<String>,
+    message: String,
+}
+
+fn update_recording_diagnostic(
+    app: &AppHandle,
+    stage: &str,
+    scene_id: Option<&str>,
+    message: impl Into<String>,
+) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut diagnostic) = state.last_recording_diagnostic.lock() {
+            *diagnostic = RecordingDiagnostic {
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                stage: stage.to_string(),
+                scene_id: scene_id.map(str::to_string),
+                message: message.into(),
+            };
+        }
+    }
+}
+
+#[tauri::command]
+fn get_recording_diagnostic(app: AppHandle) -> Result<RecordingDiagnostic, String> {
+    let state = app.state::<AppState>();
+    state
+        .last_recording_diagnostic
+        .lock()
+        .map(|value| value.clone())
+        .map_err(|e| e.to_string())
 }
 
 /// Shortcut trigger event payload with skip_llm flag
@@ -143,100 +173,14 @@ async fn register_shortcut(
         shortcut
     );
 
-    // Register the shortcut with callback
+    // Register the shortcut with callback. Each press is a direct toggle.
+    // The old double-tap/skip-LLM state machine has been removed because
+    // No-Polish is now represented by its own Scene/shortcut.
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
-                let now = Instant::now();
-
-                // Check for double-tap and handle debounce
-                match app.try_state::<AppState>() {
-                    Some(state) => {
-                        // Check if currently recording using the dedicated flag
-                        let is_recording = {
-                            match state.is_recording.lock() {
-                                Ok(guard) => *guard,
-                                Err(_) => false,
-                            }
-                        };
-
-                        if !is_recording {
-                            // Not recording: start recording immediately, no need to wait for double-tap
-                            info!("Shortcut pressed while idle, emitting immediately (scene: {})", scene_id_clone);
-                            emit_shortcut_event(app, &scene_id_clone, false);
-                            return;  // Skip double-tap detection for starting recording
-                        }
-
-                        // Currently recording: check for double-tap (to skip LLM)
-                        info!("[SHORTCUT] Recording in progress, checking for double-tap (scene: {}, time: {:?})", scene_id_clone, now);
-                        let is_double_tap = {
-                            match state.shortcut_pending.lock() {
-                                Ok(mut pending_map) => {
-                                    let result = match pending_map.get(&scene_id_clone) {
-                                        Some(first_time) => {
-                                            let elapsed = now.duration_since(*first_time);
-                                            info!("[SHORTCUT] Found pending first tap at {:?}, elapsed: {}ms", first_time, elapsed.as_millis());
-                                            if elapsed.as_millis() < DOUBLE_TAP_WINDOW_MS as u128 {
-                                                // Double-tap detected! Remove pending entry
-                                                pending_map.remove(&scene_id_clone);
-                                                info!("[SHORTCUT] Double-tap DETECTED for scene: {} (elapsed: {}ms < {}ms window), will emit skip_llm=true",
-                                                    scene_id_clone, elapsed.as_millis(), DOUBLE_TAP_WINDOW_MS);
-                                                true
-                                            } else {
-                                                info!("[SHORTCUT] First tap too old ({}ms >= {}ms), treating as new single-tap", elapsed.as_millis(), DOUBLE_TAP_WINDOW_MS);
-                                                false
-                                            }
-                                        }
-                                        None => {
-                                            info!("[SHORTCUT] No pending first tap found, this is first tap");
-                                            false
-                                        }
-                                    };
-                                    result
-                                }
-                                Err(_) => false,
-                            }
-                        };
-
-                        if is_double_tap {
-                            // Double-tap: emit skip_llm=true immediately
-                            info!("[SHORTCUT] Emitting shortcut-triggered with skip_llm=true (double-tap)");
-                            emit_shortcut_event(app, &scene_id_clone, true);
-                        } else {
-                            // Record this as first trigger (potential single-tap)
-                            info!("[SHORTCUT] Recording first tap for scene: {} at {:?}, will emit skip_llm=false after {}ms if no double-tap",
-                                scene_id_clone, now, DOUBLE_TAP_WINDOW_MS);
-                            if let Ok(mut pending_map) = state.shortcut_pending.lock() {
-                                pending_map.insert(scene_id_clone.clone(), now);
-                            }
-
-                            // Spawn a delayed task to emit skip_llm=false after DOUBLE_TAP_WINDOW_MS
-                            let app_for_thread = app.clone();
-                            let scene_for_thread = scene_id_clone.clone();
-                            thread::spawn(move || {
-                                thread::sleep(Duration::from_millis(DOUBLE_TAP_WINDOW_MS));
-
-                                // Check if this trigger is still pending (no double-tap occurred)
-                                if let Some(state) = app_for_thread.try_state::<AppState>() {
-                                    if let Ok(mut pending_map) = state.shortcut_pending.lock() {
-                                        if pending_map.contains_key(&scene_for_thread) {
-                                            // Still pending, emit as single-tap (skip_llm=false)
-                                            pending_map.remove(&scene_for_thread);
-                                            info!("Single-tap confirmed for scene: {}, emitting skip_llm=false", scene_for_thread);
-                                            emit_shortcut_event(&app_for_thread, &scene_for_thread, false);
-                                        } else {
-                                            // Was consumed by double-tap, do nothing
-                                            info!("Trigger for scene: {} was consumed by double-tap, skipping delayed emit", scene_for_thread);
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    None => {
-                        error!("Failed to get AppState for scene: {}", scene_id_clone);
-                    }
-                };
+                info!("[SHORTCUT] Direct toggle for scene: {}", scene_id_clone);
+                emit_shortcut_event(app, &scene_id_clone, false);
             }
         })
         .map_err(|e| {
@@ -1220,7 +1164,8 @@ async fn set_float_panel_height(
     }
 }
 
-/// Open the model folder in file explorer
+/// Open the model folder in file explorer (legacy local-ASR builds only).
+#[cfg(feature = "local-asr")]
 #[tauri::command]
 async fn open_model_folder(model_id: String) -> Result<(), String> {
     // 使用统一辅助函数获取正确路径
@@ -1488,6 +1433,7 @@ async fn is_autostart_enabled() -> Result<bool, String> {
 async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), String> {
     let start_time = std::time::Instant::now();
     info!("[TIMING] [Main] start_vad_recording 命令入口 - at: {}ms (from start: 0ms)", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
+    update_recording_diagnostic(&app, "starting", Some(&scene_id), "Shortcut accepted; preparing VAD and microphone");
 
     // Get VAD model path from Application directory
     let vad_model_path = resolve_resource_path("resources/models/silero_vad_v6.2.1_16k.onnx")?;
@@ -1517,6 +1463,7 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
             None => {
                 let new_capture = AudioCapture::new(app.clone(), vad_model_path.to_str().unwrap())
                     .map_err(|e| format!("Failed to create AudioCapture: {}", e))?;
+                update_recording_diagnostic(&app, "vad_ready", Some(&scene_id), "Silero VAD session ready");
                 *capture_guard = Some(new_capture);
                 capture_guard.as_mut().unwrap()
             }
@@ -1536,6 +1483,12 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
             .open()
             .map_err(|e| format!("Failed to open microphone: {}", e))?;
         info!("[TIMING] [Main] 调用 capture.open() 后 - elapsed: {}ms (open耗时: {}ms)", start_time.elapsed().as_millis(), open_start.elapsed().as_millis());
+        update_recording_diagnostic(
+            &app,
+            "microphone_ready",
+            Some(&scene_id),
+            format!("Microphone opened and delivered first audio callback in {}ms", open_start.elapsed().as_millis()),
+        );
 
         if streaming_enabled {
             capture
@@ -1553,6 +1506,7 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
     })();
 
     if let Err(error) = start_result {
+        update_recording_diagnostic(&app, "start_failed", Some(&scene_id), error.clone());
         warn!("[Capture] Recording start failed; resetting audio capture for self-recovery: {}", error);
         if let Some(capture) = capture_guard.as_mut() {
             let _ = capture.cancel();
@@ -1570,6 +1524,13 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
         let mut is_recording_guard = state.is_recording.lock().map_err(|e| e.to_string())?;
         *is_recording_guard = true;
     }
+
+    update_recording_diagnostic(
+        &app,
+        "recording",
+        Some(&scene_id),
+        format!("Recording active; startup took {}ms", start_time.elapsed().as_millis()),
+    );
 
     // 发送录音开始事件，让前端立即显示波浪动画
     if let Err(e) = app.emit("recording-started", ()) {
@@ -1652,6 +1613,7 @@ async fn preinit_audio_capture(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
     info!("[Capture] Stopping VAD recording...");
+    update_recording_diagnostic(&app, "stopping", None, "Stop shortcut accepted");
 
     let state = app.state::<AppState>();
 
@@ -1697,6 +1659,12 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
     // If stop or close failed, discard the capture so a later start creates a
     // completely fresh audio worker. Preserve the loaded capture only on success.
     if samples_result.is_err() || close_result.is_err() {
+        let detail = format!(
+            "stop={:?}; close={:?}",
+            samples_result.as_ref().err(),
+            close_result.as_ref().err()
+        );
+        update_recording_diagnostic(&app, "stop_failed", None, detail);
         warn!("[Capture] Stop/close failed; discarding audio capture for self-recovery");
         *capture_guard = None;
     }
@@ -1719,6 +1687,12 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
 
     // 流式模式下音频已通过流式转录处理
     if is_streaming_mode {
+        update_recording_diagnostic(
+            &app,
+            "stopped",
+            None,
+            format!("Recording stopped cleanly; {:.2}s captured", duration_secs),
+        );
         info!("[Capture] Streaming mode: audio already processed");
         return Ok(());
     }
@@ -1728,6 +1702,12 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
         return Err("No audio recorded".to_string());
     }
 
+    update_recording_diagnostic(
+        &app,
+        "stopped",
+        None,
+        format!("Recording stopped cleanly; {:.2}s captured", duration_secs),
+    );
     info!("[Capture] Recording stopped successfully");
     Ok(())
 }
@@ -1736,6 +1716,7 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn cancel_recording(app: AppHandle) -> Result<(), String> {
     info!("[Capture] Cancelling VAD recording...");
+    update_recording_diagnostic(&app, "cancelled", None, "Recording cancelled by user");
 
     let state = app.state::<AppState>();
     let mut capture_guard = state.audio_capture.lock().map_err(|e| e.to_string())?;
@@ -2224,13 +2205,18 @@ fn main() {
             tray: Mutex::new(None),
             float_panel_shown: Mutex::new(false),
             audio_capture: Mutex::new(None),
-            shortcut_pending: Mutex::new(HashMap::new()),
             clipboard_lock: Mutex::new(()),
             streaming_mode: Mutex::new(true), // 分段转录默认值，实际值从配置读取
             esc_cancel_registered: Mutex::new(false),
             preview_text: Mutex::new(String::new()),
             preview_window_visible: Mutex::new(false),
             is_recording: Mutex::new(false),
+            last_recording_diagnostic: Mutex::new(RecordingDiagnostic {
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                stage: "idle".to_string(),
+                scene_id: None,
+                message: "No recording attempt yet".to_string(),
+            }),
         })
         .manage(app_services)
         .manage(performance_state)
@@ -2297,6 +2283,7 @@ fn main() {
             cancel_recording,
             set_streaming_mode,
             preinit_audio_capture,
+            get_recording_diagnostic,
             // ESC cancel shortcut commands
             register_esc_cancel,
             unregister_esc_cancel,
@@ -2322,16 +2309,7 @@ fn main() {
             commands::transcribe::transcribe_audio_streaming,
             commands::transcribe::cleanup_all_resources,
             commands::transcribe::get_audio_duration,
-            commands::model::load_model_by_id,
-            commands::model::unload_model,
-            commands::model::switch_asr_model,
-            commands::model::is_model_loaded,
-            commands::model::scan_asr_models,
-            commands::model::get_asr_model_list,
             // Custom ASR model directory commands
-            commands::model::get_custom_asr_model_dirs,
-            commands::model::add_custom_asr_model_dir,
-            commands::model::remove_custom_asr_model_dir,
             // LLM commands
             commands::llm::llm_health_check,
             commands::llm::llm_list_models,
@@ -2354,14 +2332,6 @@ fn main() {
             commands::llm::get_cached_provider_models,
             commands::llm::refresh_provider_models,
             // New download commands
-            download_model_with_source,
-            download_model_from_url,
-            get_model_storage_path_cmd,
-            check_model_exists_cmd,
-            invalidate_asr_models_cache,
-            cancel_model_download,
-            get_downloading_model_ids,
-            open_model_folder,
             // Performance tracking commands
             commands::performance::record_performance,
             commands::performance::estimate_transcribe_time,
@@ -2616,28 +2586,7 @@ fn main() {
                         "quit" => {
                             info!("Quit requested from tray menu");
 
-                            // 显式清理 ModelManager（释放模型资源）
-                            if let Some(state) = app.try_state::<AppServices>() {
-                                if let Ok(mut mgr_guard) = state.model_manager.lock() {
-                                    if let Some(mgr) = mgr_guard.take() {
-                                        info!("[Quit] 清理 ModelManager...");
-                                        drop(mgr); // 触发所有 LoadedModel.drop -> SpeechBackend 资源释放
-                                        info!("[Quit] ModelManager 已清理");
-                                    }
-                                }
-                            }
-
-                            // 【macOS Metal 修复】等待 GPU 操作完成
-                            // Metal 的 ResidencySet 需要等待所有 GPU 操作完成才能正确销毁
-                            // 否则在退出时会触发断言错误：GGML_ASSERT([rsets->data count] == 0)
-                            #[cfg(target_os = "macos")]
-                            {
-                                info!("[Quit] 等待 Metal 资源同步...");
-                                std::thread::sleep(std::time::Duration::from_millis(100));
-                                info!("[Quit] Metal 资源同步完成");
-                            }
-
-                            info!("[Quit] 所有资源清理完成，退出应用");
+                            info!("[Quit] Personal cloud-only build has no local ASR/GPU resources to clean up");
                             app.exit(0);
                         }
                         _ => {}
@@ -2765,43 +2714,8 @@ fn main() {
                     );
                 }
 
-                // 1. 初始化 GPU 加速器
-                // Initialize transcribe-cpp backend (for GGUF ASR models like Qwen3-ASR)
-                // This loads Vulkan/Metal/CUDA backend modules before any model load
-                let transcribe_cpp_start = Instant::now();
-                crate::backends::transcribe_cpp::init_transcribe_cpp_backend();
-                info!(
-                    "[AsyncInit] TranscribeCpp 后端初始化完成, 耗时: {}ms",
-                    transcribe_cpp_start.elapsed().as_millis()
-                );
-
-                // 2. 获取 AppServices 并执行预加载
-                let preload_start = Instant::now();
-                if let Some(state) = app_for_preload.try_state::<AppServices>() {
-                    if let Ok(mut mgr_guard) = state.model_manager.lock() {
-                        if let Some(mgr) = mgr_guard.as_mut() {
-                            info!("[AsyncInit] 开始预加载常驻模型...");
-                            // 传入 app_handle 以发送加载事件
-                            match mgr.preload_always_models(Some(app_for_preload.clone())) {
-                                Ok(model_id) => {
-                                    if !model_id.is_empty() {
-                                        info!("[AsyncInit] 预加载成功: {}", model_id);
-                                    }
-                                }
-                                Err(e) => {
-                                    warn!("[AsyncInit] 预加载失败: {}", e);
-                                }
-                            }
-                            info!(
-                                "[AsyncInit] 预加载完成, 耗时: {}ms",
-                                preload_start.elapsed().as_millis()
-                            );
-
-                            // 通知前端预加载完成
-                            let _ = app_for_preload.emit("models-preloaded", ());
-                        }
-                    }
-                }
+                // Personal build: no local ASR/GPU initialization or model preload.
+                info!("[AsyncInit] Cloud-only startup: VAD ready; skipping local ASR/GPU preload");
 
                 info!(
                     "[AsyncInit] ===== 后台初始化线程完成, 总耗时: {}ms =====",
@@ -2813,89 +2727,7 @@ fn main() {
                 preload_thread_start.elapsed().as_millis()
             );
 
-            // ===== 启动 ASR 模型闲置检测定时器 =====
-            // 每分钟检查一次闲置模型
-            let app_for_idle = app.handle().clone();
-            std::thread::spawn(move || {
-                debug!("[IdleChecker] ASR 模型闲置检测定时器启动");
-                loop {
-                    // 每分钟检查一次
-                    std::thread::sleep(std::time::Duration::from_secs(60));
-
-                    // 获取闲置超时配置和模型状态
-                    let (idle_timeout_secs, loaded_count, idle_info) = {
-                        if let Some(state) = app_for_idle.try_state::<AppServices>() {
-                            let config_val = if let Ok(config) = state.config.lock() {
-                                config.asr_idle_timeout_seconds
-                            } else {
-                                continue
-                            };
-
-                            // 获取模型状态
-                            let (count, info) = if let Ok(mgr_guard) = state.model_manager.lock() {
-                                if let Some(mgr) = mgr_guard.as_ref() {
-                                    let models = mgr.get_loaded_models();
-                                    let info: Vec<(String, u64)> = models.iter()
-                                        .map(|m| (m.model_id.clone(), m.last_used_secs))
-                                        .collect();
-                                    (models.len(), info)
-                                } else {
-                                    (0, Vec::new())
-                                }
-                            } else {
-                                (0, Vec::new())
-                            };
-
-                            (config_val, count, info)
-                        } else {
-                            continue
-                        }
-                    };
-
-                    // 打印检查信息
-                    debug!(
-                        "[IdleChecker] ⏱️ 配置超时: {}秒 ({}分钟), 已加载模型: {}, 状态: {:?}",
-                        idle_timeout_secs,
-                        idle_timeout_secs / 60,
-                        loaded_count,
-                        idle_info
-                    );
-
-                    // 0 表示禁用自动清理
-                    if idle_timeout_secs == 0 {
-                        debug!("[IdleChecker] 自动清理已禁用，跳过");
-                        continue;
-                    }
-
-                    // 执行闲置清理并获取被卸载的模型列表
-                    let unloaded_models = if let Some(state) = app_for_idle.try_state::<AppServices>() {
-                        if let Ok(mut mgr_guard) = state.model_manager.lock() {
-                            if let Some(mgr) = mgr_guard.as_mut() {
-                                mgr.cleanup_idle_models(idle_timeout_secs)
-                            } else {
-                                Vec::new()
-                            }
-                        } else {
-                            Vec::new()
-                        }
-                    } else {
-                        Vec::new()
-                    };
-
-                    // 如果有模型被卸载，通知前端更新状态
-                    if !unloaded_models.is_empty() {
-                        debug!(
-                            "[IdleChecker] ✅ 已卸载 {} 个模型: {:?}",
-                            unloaded_models.len(),
-                            unloaded_models
-                        );
-                        if let Err(e) = app_for_idle.emit("asr-models-unloaded", &unloaded_models) {
-                            error!("[IdleChecker] 发送卸载通知失败: {}", e);
-                        }
-                    }
-                }
-            });
-            debug!("[STARTUP] ASR 模型闲置检测定时器已启动");
+            // Personal build has no local ASR model idle checker.
 
             Ok(())
         });

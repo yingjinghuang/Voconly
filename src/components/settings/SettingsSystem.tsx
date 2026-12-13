@@ -25,11 +25,11 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
   const [minimizeToTray, setMinimizeToTray] = useState<boolean>(config.minimizeToTrayOnStartup ?? true);
   const [checkUpdates, setCheckUpdates] = useState<boolean>(config.checkUpdates ?? false);
   const [previewHeight, setPreviewHeight] = useState<PreviewHeight>(config.previewHeight ?? 'low');
-  const [asrIdleTimeout, setAsrIdleTimeout] = useState<number>(config.asrIdleTimeoutSeconds ?? 300);
   const [outputScript, setOutputScript] = useState<OutputScript>((config.outputScript as OutputScript) ?? 'zh-CN');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [diagnosticCopied, setDiagnosticCopied] = useState(false);
 
   // Microphone state
   const [microphones, setMicrophones] = useState<MicrophoneDevice[]>([]);
@@ -38,7 +38,6 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
 
   // Log directory state
   const [logDir, setLogDir] = useState<string>('');
-  const [modelsDir, setModelsDir] = useState<string>('');
 
   // Sync state when config changes
   useEffect(() => {
@@ -47,16 +46,14 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
     setCheckUpdates(config.checkUpdates ?? false);
     setPreviewHeight(config.previewHeight ?? 'low');
     setSelectedMic(config.defaultMicrophone || '');
-    setAsrIdleTimeout(config.asrIdleTimeoutSeconds ?? 300);
     setOutputScript(config.outputScript ?? 'zh-CN');
     setLoading(false);
-  }, [config.autoStart, config.minimizeToTrayOnStartup, config.checkUpdates, config.previewHeight, config.defaultMicrophone, config.asrIdleTimeoutSeconds, config.outputScript]);
+  }, [config.autoStart, config.minimizeToTrayOnStartup, config.checkUpdates, config.previewHeight, config.defaultMicrophone, config.outputScript]);
 
   // Load microphones and log dir on mount
   useEffect(() => {
     loadMicrophones();
     loadLogDir();
-    loadModelsDir();
   }, []);
 
   const loadMicrophones = async () => {
@@ -83,15 +80,6 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
     }
   };
 
-  const loadModelsDir = async () => {
-    try {
-      const dir = await invoke<string>('get_models_dir_path');
-      setModelsDir(dir);
-    } catch (err) {
-      log.error(`Failed to get models directory: ${err}`);
-    }
-  };
-
   const handleOpenLogDir = async () => {
     try {
       await invoke('open_log_dir');
@@ -101,12 +89,27 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
     }
   };
 
-  const handleOpenModelsDir = async () => {
+  const handleCopyRecordingDiagnostic = async () => {
     try {
-      await invoke('open_models_dir');
+      const diagnostic = await invoke<{
+        timestamp: string;
+        stage: string;
+        sceneId?: string | null;
+        message: string;
+      }>('get_recording_diagnostic');
+      const text = [
+        `Voconly recording diagnostic`,
+        `timestamp: ${diagnostic.timestamp}`,
+        `stage: ${diagnostic.stage}`,
+        `scene: ${diagnostic.sceneId || '-'}`,
+        `message: ${diagnostic.message}`,
+      ].join('\n');
+      await navigator.clipboard.writeText(text);
+      setDiagnosticCopied(true);
+      window.setTimeout(() => setDiagnosticCopied(false), 1800);
     } catch (err) {
-      log.error(`Failed to open models directory: ${err}`);
-      setError(t('settings.system.openLogDirError'));
+      log.error(`Failed to copy recording diagnostic: ${err}`);
+      setError(String(err));
     }
   };
 
@@ -168,14 +171,6 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
   const handleMicrophoneChange = (deviceId: string) => {
     setSelectedMic(deviceId);
     const newConfig = { ...config, defaultMicrophone: deviceId };
-    onSave(newConfig);
-  };
-
-  const handleAsrIdleTimeoutChange = (minutes: number) => {
-    // 分钟转换为秒
-    const seconds = minutes === 0 ? 0 : minutes * 60;
-    setAsrIdleTimeout(seconds);
-    const newConfig = { ...config, asrIdleTimeoutSeconds: seconds };
     onSave(newConfig);
   };
 
@@ -369,35 +364,6 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
         </div>
         )}
 
-        {/* ASR Idle Timeout setting */}
-        <div className="flex items-center justify-between p-3 rounded-xl border border-gray-100 bg-white hover:bg-gray-50 transition-all duration-200">
-          <div className="flex items-center">
-            <div className="w-8 h-8 bg-gray-100 rounded-lg flex items-center justify-center mr-3">
-              <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            </div>
-            <div>
-              <p className="font-semibold text-sm text-gray-900">{t('settings.system.asrIdleTimeout')}</p>
-              <p className="text-xs text-gray-500">{t('settings.system.asrIdleTimeoutDesc')}</p>
-            </div>
-          </div>
-          <Select
-            value={String(asrIdleTimeout === 0 ? 0 : Math.floor(asrIdleTimeout / 60))}
-            onChange={(value) => handleAsrIdleTimeoutChange(parseInt(value))}
-            size="small"
-            options={[
-              { id: '0', name: t('settings.system.asrIdleTimeoutDisabled') },
-              { id: '1', name: t('settings.system.asrIdleTimeout1min') },
-              { id: '3', name: t('settings.system.asrIdleTimeout3min') },
-              { id: '5', name: t('settings.system.asrIdleTimeout5min') },
-              { id: '10', name: t('settings.system.asrIdleTimeout10min') },
-              { id: '15', name: t('settings.system.asrIdleTimeout15min') },
-              { id: '30', name: t('settings.system.asrIdleTimeout30min') },
-            ]}
-          />
-        </div>
-
         {/* Preview height setting */}
         <div className="flex items-center justify-between p-3 rounded-xl border border-gray-100 bg-white hover:bg-gray-50 transition-all duration-200">
           <div className="flex items-center">
@@ -473,27 +439,20 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
           </button>
         </div>
 
-        {/* Open models directory */}
-        <div className="flex items-center justify-between p-3 rounded-xl border border-gray-100 bg-white hover:bg-gray-50 transition-all duration-200">
-          <div className="flex items-center min-w-0 flex-1">
-            <div className="w-8 h-8 bg-gray-100 rounded-lg flex items-center justify-center mr-3 flex-shrink-0">
-              <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
-              </svg>
-            </div>
-            <div className="min-w-0">
-              <p className="font-semibold text-sm text-gray-900">{t('settings.system.modelsDirectory')}</p>
-              <p className="text-xs text-gray-500 truncate" title={modelsDir}>{modelsDir || t('common.loading')}</p>
-              <p className="text-xs text-amber-600 mt-0.5">{t('settings.system.modelsDirectoryDesc')}</p>
-            </div>
-          </div>
-          <button
-            onClick={handleOpenModelsDir}
-            className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 border-0 rounded-lg text-xs font-medium text-gray-900 focus:ring-2 focus:ring-gray-900 cursor-pointer transition-colors flex-shrink-0 ml-3"
-          >
-            {t('settings.system.openDirectory')}
-          </button>
+      </div>
+
+      <div className="mt-6 flex items-center justify-between p-4 rounded-xl border border-gray-200 bg-white">
+        <div>
+          <p className="font-semibold text-sm text-gray-900">{t('settings.system.recordingDiagnostic')}</p>
+          <p className="text-xs text-gray-500 mt-1">{t('settings.system.recordingDiagnosticDesc')}</p>
         </div>
+        <button
+          type="button"
+          onClick={handleCopyRecordingDiagnostic}
+          className="px-3 py-2 bg-gray-900 hover:bg-gray-800 rounded-lg text-xs font-semibold text-white transition-colors"
+        >
+          {diagnosticCopied ? t('settings.system.diagnosticCopied') : t('settings.system.copyDiagnostic')}
+        </button>
       </div>
 
       {/* Info card */}
