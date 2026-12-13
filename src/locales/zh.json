@@ -795,7 +795,7 @@
       "llmErrorTimeout": "请求超时",
       "llmErrorAuth": "认证失败",
       "llmSkippedTooLong": "文本过长",
-      "initializing": "准备中...",
+      "initializing": "麦克风连接中...",
       "asrErrorPrefix": "语音识别失败",
       "asrError": "请检查 API 设置",
       "asrErrorAuth": "API Key 无效或未授权",
