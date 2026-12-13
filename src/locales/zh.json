@@ -91,7 +91,11 @@
       "outputScript": "中文输出形式",
       "outputScriptDesc": "转录结果默认输出为简体中文，如需繁体中文可在此切换",
       "outputScriptZhCN": "简体中文",
-      "outputScriptZhTW": "繁体中文"
+      "outputScriptZhTW": "繁体中文",
+      "recordingDiagnostic": "最近一次录音诊断",
+      "recordingDiagnosticDesc": "复制最近一次录音启动/停止链路状态，出现问题时可直接用于定位。",
+      "copyDiagnostic": "复制诊断",
+      "diagnosticCopied": "已复制"
     },
     "prompt": {
       "title": "场景提示词管理",
