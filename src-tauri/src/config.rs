@@ -1057,17 +1057,7 @@ pub fn save_config_internal(config: &AppConfig, app_services: &AppServices) -> R
         );
     }
 
-    // 配置变更后，清理不再被任何场景使用的模型
-    {
-        let mut model_manager = app_services
-            .model_manager
-            .lock()
-            .map_err(|e| format!("Failed to lock model manager: {}", e))?;
-        if let Some(mgr) = model_manager.as_mut() {
-            mgr.cleanup_unused_models();
-            log::info!("[save_config_internal] 已清理未使用的模型");
-        }
-    }
+    // Personal build has no local model manager to clean up.
 
     Ok(())
 }
