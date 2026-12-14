@@ -1467,6 +1467,39 @@ async fn is_autostart_enabled() -> Result<bool, String> {
     Ok(false)
 }
 
+/// Capture the editor target immediately when the shortcut is accepted.
+///
+/// The start cue is played before the microphone opens. Capturing here preserves
+/// the user's intended editor across that short cue delay instead of letting the
+/// later microphone-start command accidentally lock a newly focused window.
+#[tauri::command]
+fn prepare_recording_target(app: AppHandle) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        text_input::windows::cancel_correction_watch();
+        let captured = text_input::windows::InputTarget::capture().ok();
+        let state = app.state::<AppState>();
+        let mut target = state
+            .recording_input_target
+            .lock()
+            .map_err(|error| error.to_string())?;
+        *target = captured;
+        if target.is_some() {
+            info!("[InputTarget] Prepared editor target at shortcut time");
+            Ok(true)
+        } else {
+            warn!("[InputTarget] Could not prepare editor target at shortcut time");
+            Ok(false)
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Ok(false)
+    }
+}
+
 /// Start VAD-based recording
 #[tauri::command]
 async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), String> {
@@ -1474,17 +1507,20 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
 
     #[cfg(windows)]
     {
-        // A new dictation ends any short correction-observation window from
-        // the previous delivery.
-        text_input::windows::cancel_correction_watch();
-        let captured = text_input::windows::InputTarget::capture().ok();
+        // Normally prepare_recording_target already captured the shortcut-time
+        // editor before the start cue. Keep that target. Direct/internal callers
+        // that bypass preparation still get a safe fallback capture here.
         let state = app.state::<AppState>();
         if let Ok(mut target) = state.recording_input_target.lock() {
-            *target = captured;
-            if target.is_some() {
-                info!("[InputTarget] Captured editor target at recording start");
+            if target.is_none() {
+                *target = text_input::windows::InputTarget::capture().ok();
+                if target.is_some() {
+                    info!("[InputTarget] Fallback-captured editor target at recording start");
+                } else {
+                    warn!("[InputTarget] Could not capture editor target at recording start");
+                }
             } else {
-                warn!("[InputTarget] Could not capture editor target at recording start");
+                info!("[InputTarget] Preserving shortcut-time editor target");
             }
         };
     }
@@ -1571,6 +1607,10 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
         *capture_guard = None;
         if let Ok(mut is_recording_guard) = state.is_recording.lock() {
             *is_recording_guard = false;
+        }
+        #[cfg(windows)]
+        if let Ok(mut target) = state.recording_input_target.lock() {
+            *target = None;
         }
         return Err(error);
     }
@@ -2344,6 +2384,7 @@ fn main() {
             disable_autostart,
             is_autostart_enabled,
             // VAD recording commands
+            prepare_recording_target,
             start_vad_recording,
             stop_vad_recording,
             cancel_recording,
