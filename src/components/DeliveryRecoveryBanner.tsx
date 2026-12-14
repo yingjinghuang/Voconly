@@ -2,16 +2,12 @@ import { useTranslation } from 'react-i18next';
 
 interface DeliveryRecoveryBannerProps {
   text: string;
-  canRetry: boolean;
-  onRetry: () => void;
   onCopy: () => void;
   onDismiss: () => void;
 }
 
 export default function DeliveryRecoveryBanner({
   text,
-  canRetry,
-  onRetry,
   onCopy,
   onDismiss,
 }: DeliveryRecoveryBannerProps) {
@@ -28,22 +24,11 @@ export default function DeliveryRecoveryBanner({
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold text-amber-900">{t('textInput.recoveryTitle')}</p>
-          <p className="mt-1 text-xs text-amber-700">
-            {t(canRetry ? 'textInput.recoveryRetrySafe' : 'textInput.recoveryCopyOnly')}
-          </p>
+          <p className="mt-1 text-xs text-amber-700">{t('textInput.recoveryCopyOnly')}</p>
           <div className="mt-2 max-h-20 overflow-auto rounded-lg border border-amber-100 bg-white/80 px-3 py-2 text-xs text-gray-700 whitespace-pre-wrap break-words">
             {preview}
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
-            {canRetry && (
-              <button
-                type="button"
-                onClick={onRetry}
-                className="rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-gray-800"
-              >
-                {t('textInput.retry')}
-              </button>
-            )}
             <button
               type="button"
               onClick={onCopy}
