@@ -3,7 +3,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { createLogger } from './log';
-import { CODEX_RELEASES_URL } from './distribution';
+import { CODEX_RELEASES_API_URL, CODEX_RELEASES_URL } from './distribution';
 
 const log = createLogger('updater');
 
@@ -46,6 +46,12 @@ export interface DownloadProgress {
 /**
  * 获取当前应用版本
  */
+export interface BuildInfo {
+  version: string;
+  channel: 'release' | 'ci' | 'dev' | string;
+  commit: string;
+}
+
 export async function getCurrentVersion(): Promise<string> {
   try {
     const version = await invoke<string>('get_app_version');
@@ -55,6 +61,37 @@ export async function getCurrentVersion(): Promise<string> {
     log.error('Failed to get current version: ' + String(error));
     return 'unknown';
   }
+}
+
+export async function getBuildInfo(): Promise<BuildInfo> {
+  try {
+    return await invoke<BuildInfo>('get_build_info');
+  } catch (error) {
+    log.error('Failed to get build info: ' + String(error));
+    return { version: await getCurrentVersion(), channel: 'unknown', commit: 'unknown' };
+  }
+}
+
+function normalizeVersion(value: string): number[] {
+  return value
+    .replace(/^codex-v/i, '')
+    .replace(/^v/i, '')
+    .split('.')
+    .map(part => Number.parseInt(part, 10))
+    .map(part => Number.isFinite(part) ? part : 0);
+}
+
+function isNewerSemver(current: string, remote: string): boolean {
+  const a = normalizeVersion(current);
+  const b = normalizeVersion(remote);
+  const length = Math.max(a.length, b.length);
+  for (let i = 0; i < length; i += 1) {
+    const left = a[i] ?? 0;
+    const right = b[i] ?? 0;
+    if (right > left) return true;
+    if (right < left) return false;
+  }
+  return false;
 }
 
 /**
@@ -82,9 +119,43 @@ export async function getUpdateState(): Promise<UpdateState> {
  */
 export async function checkForUpdates(language?: string): Promise<UpdateCheckResult> {
   if (CODEX_RELEASES_URL) {
-    // An upstream installer would remove this fork's Codex integration.
-    // Keep signed updater verification intact and offer manual fork releases.
-    return { hasUpdate: false, currentVersion: await getCurrentVersion() };
+    // This fork intentionally keeps installation manual until it publishes
+    // signed updater artifacts. We can still safely detect a newer GitHub
+    // Release and point the user to it.
+    const currentVersion = await getCurrentVersion();
+    try {
+      const response = await fetch(CODEX_RELEASES_API_URL, {
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (!response.ok) {
+        throw new Error(`GitHub release metadata request failed: ${response.status}`);
+      }
+      const release = await response.json() as {
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        published_at?: string;
+        html_url?: string;
+      };
+      const remoteVersion = (release.tag_name || '').replace(/^codex-v/i, '').replace(/^v/i, '');
+      if (remoteVersion && isNewerSemver(currentVersion, remoteVersion)) {
+        return {
+          hasUpdate: true,
+          currentVersion,
+          versionInfo: {
+            version: remoteVersion,
+            currentVersion,
+            date: release.published_at,
+            body: release.body,
+            downloadUrl: release.html_url || CODEX_RELEASES_URL,
+          },
+        };
+      }
+      return { hasUpdate: false, currentVersion };
+    } catch (error) {
+      log.warn('[Updater] Fork release check failed: ' + String(error));
+      return { hasUpdate: false, currentVersion };
+    }
   }
   log.info('[Updater] Checking for updates (V2)...');
 
