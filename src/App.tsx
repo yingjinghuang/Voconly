@@ -947,6 +947,7 @@ function App() {
   const recorder = useRecorder({
     maxDuration: config?.maxRecordingDuration ?? 180, // 使用配置中的值，默认为180秒（3分钟）
     deviceId: config?.defaultMicrophone,
+    soundCuesEnabled: config?.recordingSoundCues ?? true,
     onRecordingStarted: () => {
       // Float panel is already shown by handleShortcutTriggered (optimistic UI)
       // This callback just confirms recording actually started
