@@ -40,6 +40,7 @@ import UpdateDialog from './components/UpdateDialog';
 import PermissionModal from './components/PermissionModal';
 import AccessibilityBanner from './components/AccessibilityBanner';
 import DownloadErrorDialog from './components/DownloadErrorDialog';
+import DeliveryRecoveryBanner from './components/DeliveryRecoveryBanner';
 import { checkAccessibilityPermission, requestAccessibilityPermission, resetInputMonitoringPermission } from './services/permissions';
 import type { RemoteVersionInfo } from './types/updater';
 import { eventManager } from './services/eventManager';
@@ -264,6 +265,12 @@ function App() {
 
   // Permission restart dialog state
   const [showPermissionRestartDialog, setShowPermissionRestartDialog] = useState(false);
+
+  const [deliveryRecovery, setDeliveryRecovery] = useState<{
+    text: string;
+    status: 'not_submitted' | 'uncertain';
+    reason?: string | null;
+  } | null>(null);
 
   useEffect(() => {
     configRef.current = config;
@@ -1113,17 +1120,47 @@ function App() {
   const isWorkflowRunningRef = useRef(false);
 
   // Complete Talk Free workflow: recording -> transcription -> typing
-  const reportTextDelivery = useCallback((result: InputOutcome) => {
+  const reportTextDelivery = useCallback((result: InputOutcome, text: string) => {
     log.info(`[Text delivery] status=${result.status}, method=${result.method}, reason=${result.reason || ''}`);
+
+    if (result.status === 'confirmed' || result.status === 'submitted') {
+      setDeliveryRecovery(null);
+      return;
+    }
+
+    if (result.reason?.includes('ACCESSIBILITY_DENIED')) return;
+
     if (result.status === 'not_submitted' || result.status === 'uncertain') {
-      if (result.reason?.includes('ACCESSIBILITY_DENIED')) return;
+      setDeliveryRecovery({
+        text,
+        status: result.status,
+        reason: result.reason,
+      });
       showToast({
         type: 'warning',
         title: t(result.status === 'uncertain' ? 'textInput.uncertain' : 'textInput.failed'),
-        description: t(result.clipboardAvailable ? 'textInput.clipboardRecovery' : 'textInput.historyRecovery'),
+        description: t('textInput.recoveryAvailable'),
       });
     }
   }, [showToast, t]);
+
+  const retryDeliveryRecovery = useCallback(async () => {
+    if (!deliveryRecovery || deliveryRecovery.status !== 'not_submitted') return;
+    const text = deliveryRecovery.text;
+    const result = await typeTextSafe(text);
+    reportTextDelivery(result, text);
+  }, [deliveryRecovery, reportTextDelivery]);
+
+  const copyDeliveryRecovery = useCallback(async () => {
+    if (!deliveryRecovery) return;
+    try {
+      await navigator.clipboard.writeText(deliveryRecovery.text);
+      showToast({ type: 'success', title: t('textInput.copied') });
+      setDeliveryRecovery(null);
+    } catch (error) {
+      log.error(`Failed to copy recovery text: ${error}`);
+    }
+  }, [deliveryRecovery, showToast, t]);
 
   const runVoiceWorkflow = useCallback(async (scene: Scene, audioData?: { duration: number } | null) => {
     // Prevent duplicate workflow runs
@@ -1397,7 +1434,7 @@ function App() {
           wordCount,
         });
         setHistory(prev => [newRecord, ...prev]);
-        reportTextDelivery(result);
+        reportTextDelivery(result, recognizedText);
         log.debug(`Saved history record id=${newRecord.id}, chars=${newRecord.content.length}`);
 
         // 通知首页刷新统计数据
@@ -1474,7 +1511,7 @@ function App() {
 
       stepStart = recordTime('历史记录保存', stepStart);
       setHistory(prev => [newRecord, ...prev]);
-      reportTextDelivery(deliveryResult);
+      reportTextDelivery(deliveryResult, historyContent);
       log.debug(`Saved history record id=${newRecord.id}, chars=${newRecord.content.length}`);
 
       // 通知首页刷新统计数据
@@ -2120,6 +2157,16 @@ function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {deliveryRecovery && (
+        <DeliveryRecoveryBanner
+          text={deliveryRecovery.text}
+          canRetry={deliveryRecovery.status === 'not_submitted'}
+          onRetry={() => { void retryDeliveryRecovery(); }}
+          onCopy={() => { void copyDeliveryRecovery(); }}
+          onDismiss={() => setDeliveryRecovery(null)}
+        />
       )}
 
       {/* Update Dialog */}
