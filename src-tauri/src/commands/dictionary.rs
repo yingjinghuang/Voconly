@@ -59,7 +59,7 @@ pub fn get_user_dictionary(services: State<'_, AppServices>) -> Result<UserDicti
 pub fn save_user_dictionary(
     services: State<'_, AppServices>,
     mut dictionary: UserDictionary,
-) -> Result<(), String> {
+) -> Result<UserDictionary, String> {
     log::info!(
         "[Dictionary] Saving dictionary, enabled: {}, entries: {}, auto_learn: {}",
         dictionary.enabled,
@@ -102,7 +102,7 @@ pub fn save_user_dictionary(
     persist_config(&config)?;
 
     log::info!("[Dictionary] Dictionary saved successfully");
-    Ok(())
+    Ok(config.user_dictionary.clone())
 }
 
 /// 添加词典词条
