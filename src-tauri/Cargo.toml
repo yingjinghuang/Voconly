@@ -1,6 +1,6 @@
 [package]
 name = "voconly-tauri"
-version = "0.6.1"
+version = "0.6.2"
 description = "Voconly Personal - cloud-first Windows voice input"
 authors = ["Voconly"]
 edition = "2021"
