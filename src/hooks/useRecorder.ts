@@ -117,6 +117,14 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
     console.log(`[TIMING] [Recorder] start() 函数入口 - at: ${Date.now()}ms (from start: 0ms)`);
 
     try {
+      // Capture the intended editor before the start cue. The backend keeps
+      // this shortcut-time target through the short sound delay.
+      try {
+        await invoke('prepare_recording_target');
+      } catch (error) {
+        log.warn(`Failed to prepare recording target; start command will fall back: ${error}`);
+      }
+
       if (soundCuesEnabled) {
         await playRecordingCue('start');
         // Keep a small safety gap so the cue cannot become the first microphone frame.
