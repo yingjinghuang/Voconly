@@ -194,11 +194,8 @@ pub fn learn_dictionary_correction(
         .iter_mut()
         .find(|entry| entry.word.eq_ignore_ascii_case(&candidate.preferred))
     {
-        if !entry.word.eq_ignore_ascii_case(&candidate.alias)
-            && !entry
-                .aliases
-                .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(&candidate.alias))
+        if entry.word != candidate.alias
+            && !entry.aliases.iter().any(|alias| alias == &candidate.alias)
         {
             entry.aliases.push(candidate.alias.clone());
         }
@@ -234,9 +231,11 @@ pub fn learn_dictionary_correction(
         .user_dictionary
         .suggestions
         .iter_mut()
-        .find(|item| item.word.eq_ignore_ascii_case(&candidate.preferred)
-            && item.aliases.iter().any(|alias| alias.eq_ignore_ascii_case(&candidate.alias)))
+        .find(|item| item.word.eq_ignore_ascii_case(&candidate.preferred))
     {
+        if !existing.aliases.iter().any(|alias| alias == &candidate.alias) {
+            existing.aliases.push(candidate.alias.clone());
+        }
         existing.correction_count = existing.correction_count.saturating_add(1);
         existing.confidence = existing.confidence.max(candidate.confidence);
         existing.last_seen_at = now;
@@ -255,10 +254,10 @@ pub fn learn_dictionary_correction(
     // enough to learn immediately. Other spelling changes need two observations.
     let should_promote = candidate.confidence >= 0.97 || correction_count >= 2;
     if should_promote {
-        config.user_dictionary.suggestions.retain(|item| {
-            !(item.word.eq_ignore_ascii_case(&candidate.preferred)
-                && item.aliases.iter().any(|alias| alias.eq_ignore_ascii_case(&candidate.alias)))
-        });
+        config
+            .user_dictionary
+            .suggestions
+            .retain(|item| !item.word.eq_ignore_ascii_case(&candidate.preferred));
         config.user_dictionary.entries.push(DictionaryEntry {
             word: candidate.preferred.clone(),
             aliases: vec![candidate.alias.clone()],
@@ -324,11 +323,7 @@ pub fn accept_dictionary_suggestion(
         .find(|entry| entry.word.eq_ignore_ascii_case(&suggestion.word))
     {
         for alias in &suggestion.aliases {
-            if !existing
-                .aliases
-                .iter()
-                .any(|value| value.eq_ignore_ascii_case(alias))
-            {
+            if !existing.aliases.iter().any(|value| value == alias) {
                 existing.aliases.push(alias.clone());
             }
         }
