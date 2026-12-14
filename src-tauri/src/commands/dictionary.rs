@@ -188,7 +188,7 @@ pub fn learn_dictionary_correction(
         .lock()
         .map_err(|e| format!("Failed to lock config: {}", e))?;
 
-    if !config.user_dictionary.auto_learn {
+    if !config.user_dictionary.enabled || !config.user_dictionary.auto_learn {
         return Ok(AdaptiveLearningResult {
             status: "ignored".to_string(),
             word: None,

@@ -177,6 +177,7 @@ export interface AppConfig {
   minimizeToTrayOnStartup?: boolean;  // 开机启动后最小化到托盘（默认 true）
   defaultMicrophone?: string;   // 默认麦克风设备ID
   checkUpdates?: boolean;       // 自动检查更新
+  recordingSoundCues?: boolean; // 录音开始/结束/失败提示音（默认 true）
   showShortcutHint?: boolean;  // 显示快捷键提示
   maxHistoryRecords?: number;  // 最大历史记录数（默认100）
   maxRecordingDuration?: number; // 最大录音时长（秒，默认180秒/3分钟）

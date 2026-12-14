@@ -99,6 +99,7 @@ struct RecordingDiagnostic {
     stage: String,
     scene_id: Option<String>,
     message: String,
+    timings: std::collections::BTreeMap<String, u64>,
 }
 
 fn update_recording_diagnostic(
@@ -109,12 +110,13 @@ fn update_recording_diagnostic(
 ) {
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mut diagnostic) = state.last_recording_diagnostic.lock() {
-            *diagnostic = RecordingDiagnostic {
-                timestamp: chrono::Utc::now().to_rfc3339(),
-                stage: stage.to_string(),
-                scene_id: scene_id.map(str::to_string),
-                message: message.into(),
-            };
+            if stage == "starting" {
+                diagnostic.timings.clear();
+            }
+            diagnostic.timestamp = chrono::Utc::now().to_rfc3339();
+            diagnostic.stage = stage.to_string();
+            diagnostic.scene_id = scene_id.map(str::to_string);
+            diagnostic.message = message.into();
         }
     }
 }
@@ -127,6 +129,17 @@ fn get_recording_diagnostic(app: AppHandle) -> Result<RecordingDiagnostic, Strin
         .lock()
         .map(|value| value.clone())
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn record_workflow_timing(app: AppHandle, label: String, duration_ms: u64) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut diagnostic = state
+        .last_recording_diagnostic
+        .lock()
+        .map_err(|e| e.to_string())?;
+    diagnostic.timings.insert(label, duration_ms);
+    Ok(())
 }
 
 /// Shortcut trigger event payload with skip_llm flag
@@ -507,6 +520,24 @@ async fn simulate_input(app: AppHandle, text: String) -> Result<text_input::Inpu
         let outcome = text_input::windows::insert_text(&text, target, is_terminal_window());
         info!("[simulate_input] END status={:?} method={} reason={:?} clipboard_available={} elapsed_ms={}",
             outcome.status, outcome.method, outcome.reason, outcome.clipboard_available, start.elapsed().as_millis());
+
+        if matches!(outcome.status, InputStatus::Confirmed | InputStatus::Submitted) {
+            // Respect the Personal Vocabulary privacy/control switch at the
+            // observation boundary: when auto-learning is disabled, do not
+            // start UI Automation correction monitoring at all.
+            let auto_learn_enabled = load_config()
+                .map(|result| {
+                    result.config.user_dictionary.enabled
+                        && result.config.user_dictionary.auto_learn
+                })
+                .unwrap_or(false);
+            if auto_learn_enabled {
+                text_input::windows::start_correction_watch(app.clone(), target, text.clone());
+            } else {
+                info!("[correction_watch] Auto-learning disabled; correction watch not started");
+            }
+        }
+
         Ok(outcome)
     }).await.map_err(|error| error.to_string())?
 }
@@ -1449,6 +1480,39 @@ async fn is_autostart_enabled() -> Result<bool, String> {
     Ok(false)
 }
 
+/// Capture the editor target immediately when the shortcut is accepted.
+///
+/// The start cue is played before the microphone opens. Capturing here preserves
+/// the user's intended editor across that short cue delay instead of letting the
+/// later microphone-start command accidentally lock a newly focused window.
+#[tauri::command]
+fn prepare_recording_target(app: AppHandle) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        text_input::windows::cancel_correction_watch();
+        let captured = text_input::windows::InputTarget::capture().ok();
+        let state = app.state::<AppState>();
+        let mut target = state
+            .recording_input_target
+            .lock()
+            .map_err(|error| error.to_string())?;
+        *target = captured;
+        if target.is_some() {
+            info!("[InputTarget] Prepared editor target at shortcut time");
+            Ok(true)
+        } else {
+            warn!("[InputTarget] Could not prepare editor target at shortcut time");
+            Ok(false)
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Ok(false)
+    }
+}
+
 /// Start VAD-based recording
 #[tauri::command]
 async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), String> {
@@ -1456,14 +1520,20 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
 
     #[cfg(windows)]
     {
-        let captured = text_input::windows::InputTarget::capture().ok();
+        // Normally prepare_recording_target already captured the shortcut-time
+        // editor before the start cue. Keep that target. Direct/internal callers
+        // that bypass preparation still get a safe fallback capture here.
         let state = app.state::<AppState>();
         if let Ok(mut target) = state.recording_input_target.lock() {
-            *target = captured;
-            if target.is_some() {
-                info!("[InputTarget] Captured editor target at recording start");
+            if target.is_none() {
+                *target = text_input::windows::InputTarget::capture().ok();
+                if target.is_some() {
+                    info!("[InputTarget] Fallback-captured editor target at recording start");
+                } else {
+                    warn!("[InputTarget] Could not capture editor target at recording start");
+                }
             } else {
-                warn!("[InputTarget] Could not capture editor target at recording start");
+                info!("[InputTarget] Preserving shortcut-time editor target");
             }
         };
     }
@@ -1551,6 +1621,9 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
         if let Ok(mut is_recording_guard) = state.is_recording.lock() {
             *is_recording_guard = false;
         }
+        // Keep the shortcut-time input target across the frontend's bounded
+        // automatic start retries. The next user-initiated recording prepares a
+        // fresh target, and cancel/delivery still clear it explicitly.
         return Err(error);
     }
 
@@ -1752,8 +1825,11 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
 async fn cancel_recording(app: AppHandle) -> Result<(), String> {
     info!("[Capture] Cancelling VAD recording...");
     #[cfg(windows)]
-    if let Ok(mut target) = app.state::<AppState>().recording_input_target.lock() {
-        *target = None;
+    {
+        text_input::windows::cancel_correction_watch();
+        if let Ok(mut target) = app.state::<AppState>().recording_input_target.lock() {
+            *target = None;
+        }
     }
     update_recording_diagnostic(&app, "cancelled", None, "Recording cancelled by user");
 
@@ -2255,6 +2331,7 @@ fn main() {
                 stage: "idle".to_string(),
                 scene_id: None,
                 message: "No recording attempt yet".to_string(),
+                timings: std::collections::BTreeMap::new(),
             }),
             #[cfg(windows)]
             recording_input_target: Mutex::new(None),
@@ -2319,12 +2396,14 @@ fn main() {
             disable_autostart,
             is_autostart_enabled,
             // VAD recording commands
+            prepare_recording_target,
             start_vad_recording,
             stop_vad_recording,
             cancel_recording,
             set_streaming_mode,
             preinit_audio_capture,
             get_recording_diagnostic,
+            record_workflow_timing,
             // ESC cancel shortcut commands
             register_esc_cancel,
             unregister_esc_cancel,
@@ -2399,6 +2478,7 @@ fn main() {
             commands::dictionary::ignore_dictionary_suggestion,
             // Updater commands
             updater::get_app_version,
+            updater::get_build_info,
             updater::get_update_state,
             updater::reset_remind_count,
             updater::increment_remind_count,

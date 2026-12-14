@@ -3,7 +3,15 @@
     "failed": "Automatic insertion was not performed",
     "uncertain": "Insertion could not be confirmed. Check the text field first.",
     "clipboardRecovery": "The result is in your clipboard and history. Paste manually after checking it was not inserted.",
-    "historyRecovery": "The result is in your history and can be copied from there."
+    "historyRecovery": "The result is in your history and can be copied from there.",
+    "recoveryAvailable": "The text is retained here so it cannot be lost.",
+    "recoveryTitle": "Automatic insertion did not complete",
+    "recoveryRetrySafe": "This attempt was definitely not submitted. Refocus the intended text field, then choose Retry.",
+    "recoveryCopyOnly": "Insertion is uncertain. To avoid duplicate text, automatic retry is disabled; check the field first and copy the retained text if needed.",
+    "retry": "Retry",
+    "copy": "Copy",
+    "dismiss": "Dismiss",
+    "copied": "Text copied"
   },
   "app": {
     "name": "Voconly",
@@ -92,6 +100,8 @@
       "outputScriptDesc": "Transcription results output in Simplified Chinese by default, switch to Traditional Chinese if needed",
       "outputScriptZhCN": "Simplified Chinese",
       "outputScriptZhTW": "Traditional Chinese",
+      "recordingSoundCues": "Recording sound cues",
+      "recordingSoundCuesDesc": "Play subtle cues when recording starts, stops, or fails to start",
       "recordingDiagnostic": "Last recording diagnostic",
       "recordingDiagnosticDesc": "Copy the latest recording start/stop state for direct troubleshooting.",
       "copyDiagnostic": "Copy diagnostic",
@@ -105,7 +115,11 @@
       "editPrompt": "Edit Prompt"
     },
     "about": {
-      "subtitle": "Local voice-to-text desktop app, a local-first AI voice input assistant",
+      "subtitle": "Cloud-first Personal voice input assistant",
+      "productIntro": "is a free, open-source AI voice input assistant.",
+      "dataFlow": "The Personal build sends microphone audio to your configured cloud ASR, optionally sends the recognized text to the selected LLM for polishing, then delivers the result to the active app.",
+      "privacyFlow": "Microphone audio is sent to the ASR provider you configure. Recognized text is sent to an LLM provider only when polishing is enabled.",
+      "buildIdentity": "Build: {{channel}} · {{commit}}",
       "update": "Update",
       "currentVersion": "Current version v{{version}}",
       "checkUpdate": "Check for Updates",
@@ -620,7 +634,13 @@
     "suggestions": "Suggested terms",
     "suggestionsDesc": "These terms have a credible local correction but not enough evidence for automatic promotion yet.",
     "acceptSuggestion": "Add",
-    "ignoreSuggestion": "Ignore"
+    "ignoreSuggestion": "Ignore",
+    "entryDetails": "Vocabulary sources",
+    "entryDetailsDesc": "See which terms were added manually or learned automatically, with learning evidence.",
+    "sourceAuto": "Auto-learned",
+    "sourceManual": "Manual",
+    "aliases": "Recognized as",
+    "learnedCount": "{{count}} corrections"
   },
   "llmConfig": {
     "title": "LLM Configuration",
@@ -845,6 +865,7 @@
     "cancel": "Cancel",
     "installLater": "Install Later",
     "installNow": "Install Now",
+    "openRelease": "Open Release",
     "tryAgain": "Try Again",
     "remindLimit": "Reminder limit reached for today"
   },

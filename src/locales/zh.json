@@ -3,7 +3,15 @@
     "failed": "自动插入未执行",
     "uncertain": "无法确认文字是否已插入，请先检查输入框",
     "clipboardRecovery": "结果已保留在剪贴板和历史记录中；确认未插入后，可手动粘贴。",
-    "historyRecovery": "结果已保留在历史记录中，可从历史记录复制。"
+    "historyRecovery": "结果已保留在历史记录中，可从历史记录复制。",
+    "recoveryAvailable": "文字已保留，可直接重试或复制，不会丢失。",
+    "recoveryTitle": "自动输入没有完成",
+    "recoveryRetrySafe": "这次确认没有提交。请先点回目标输入框，再点击“重试”。",
+    "recoveryCopyOnly": "无法确认是否已经插入，为避免重复，不提供自动重试；请先检查输入框，需要时复制文字。",
+    "retry": "重试",
+    "copy": "复制",
+    "dismiss": "关闭",
+    "copied": "文字已复制"
   },
   "app": {
     "name": "Voconly",
@@ -92,6 +100,8 @@
       "outputScriptDesc": "转录结果默认输出为简体中文，如需繁体中文可在此切换",
       "outputScriptZhCN": "简体中文",
       "outputScriptZhTW": "繁体中文",
+      "recordingSoundCues": "录音提示音",
+      "recordingSoundCuesDesc": "开始、结束录音和启动失败时播放轻提示音",
       "recordingDiagnostic": "最近一次录音诊断",
       "recordingDiagnosticDesc": "复制最近一次录音启动/停止链路状态，出现问题时可直接用于定位。",
       "copyDiagnostic": "复制诊断",
@@ -105,7 +115,11 @@
       "editPrompt": "编辑提示词"
     },
     "about": {
-      "subtitle": "本地语音转文字桌面应用，本地优先的 AI 语音输入助手",
+      "subtitle": "Cloud-first Personal 语音输入助手",
+      "productIntro": "是一款免费、开源的 AI 语音输入助手。",
+      "dataFlow": "Personal 版默认通过你配置的云端 ASR 将语音转换为文字，再按场景选择是否交给 LLM 润色，最后输入到当前应用。",
+      "privacyFlow": "麦克风音频会发送给你配置的 ASR 服务；只有启用润色时，识别后的文字才会发送给对应 LLM 服务。",
+      "buildIdentity": "构建：{{channel}} · {{commit}}",
       "update": "更新",
       "currentVersion": "当前版本 v{{version}}",
       "checkUpdate": "检查更新",
@@ -637,7 +651,13 @@
     "suggestions": "建议添加",
     "suggestionsDesc": "这些词出现过可信的局部纠正，但证据还不足以自动加入。",
     "acceptSuggestion": "添加",
-    "ignoreSuggestion": "忽略"
+    "ignoreSuggestion": "忽略",
+    "entryDetails": "词汇来源",
+    "entryDetailsDesc": "查看每个词是手动添加还是自动学习，以及学习证据。",
+    "sourceAuto": "自动学习",
+    "sourceManual": "手动添加",
+    "aliases": "常见识别",
+    "learnedCount": "纠正 {{count}} 次"
   },
   "llmConfig": {
     "title": "LLM 配置",
@@ -862,6 +882,7 @@
     "cancel": "取消",
     "installLater": "稍后安装",
     "installNow": "立即安装",
+    "openRelease": "打开发布页面",
     "tryAgain": "重试",
     "remindLimit": "今日提醒次数已达上限"
   },

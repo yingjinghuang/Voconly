@@ -40,9 +40,11 @@ import UpdateDialog from './components/UpdateDialog';
 import PermissionModal from './components/PermissionModal';
 import AccessibilityBanner from './components/AccessibilityBanner';
 import DownloadErrorDialog from './components/DownloadErrorDialog';
+import DeliveryRecoveryBanner from './components/DeliveryRecoveryBanner';
 import { checkAccessibilityPermission, requestAccessibilityPermission, resetInputMonitoringPermission } from './services/permissions';
 import type { RemoteVersionInfo } from './types/updater';
 import { eventManager } from './services/eventManager';
+import { CODEX_RELEASES_URL } from './services/distribution';
 
 // 创建日志记录器
 const log = createLogger('App');
@@ -265,6 +267,12 @@ function App() {
   // Permission restart dialog state
   const [showPermissionRestartDialog, setShowPermissionRestartDialog] = useState(false);
 
+  const [deliveryRecovery, setDeliveryRecovery] = useState<{
+    text: string;
+    status: 'not_submitted' | 'uncertain';
+    reason?: string | null;
+  } | null>(null);
+
   useEffect(() => {
     configRef.current = config;
   }, [config]);
@@ -374,9 +382,11 @@ function App() {
         // Delay 3 seconds to not block startup
         await new Promise(resolve => setTimeout(resolve, 3000));
 
-        // Check user's setting
+        // The maintained fork always performs a lightweight release-metadata
+        // check because installation remains manual and safe. Upstream builds
+        // continue to honor the user's automatic-check preference.
         const appConfig = await loadConfig();
-        if (!appConfig.checkUpdates) {
+        if (!CODEX_RELEASES_URL && !appConfig.checkUpdates) {
           return;
         }
 
@@ -947,6 +957,7 @@ function App() {
   const recorder = useRecorder({
     maxDuration: config?.maxRecordingDuration ?? 180, // 使用配置中的值，默认为180秒（3分钟）
     deviceId: config?.defaultMicrophone,
+    soundCuesEnabled: config?.recordingSoundCues ?? true,
     onRecordingStarted: () => {
       // Float panel is already shown by handleShortcutTriggered (optimistic UI)
       // This callback just confirms recording actually started
@@ -1059,6 +1070,42 @@ function App() {
     };
   }, [clearAsrApiIssue, recordAsrApiIssue]);
 
+  // Learn from a short manual correction made immediately after Voconly
+  // inserts text into an external Windows editor. The backend only emits
+  // corrections scoped to the exact inserted range; no global keystrokes are
+  // observed here.
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let mounted = true;
+
+    listen<{ before: string; after: string }>('post-insertion-correction', (event) => {
+      const { before, after } = event.payload;
+      if (!before || !after || before === after) return;
+
+      void learnDictionaryCorrection(before, after)
+        .then((result) => {
+          if (!mounted || result.status === 'ignored') return;
+          log.info(
+            `[Dictionary] post-insertion learning status=${result.status} word=${result.word || ''} alias=${result.alias || ''}`,
+          );
+          return loadConfig().then((latest) => {
+            if (mounted) setConfig(latest);
+          });
+        })
+        .catch((error) => log.warn(`Post-insertion dictionary learning failed: ${error}`));
+    })
+      .then((dispose) => {
+        if (mounted) unlisten = dispose;
+        else dispose();
+      })
+      .catch((error) => log.warn(`Failed to listen for post-insertion corrections: ${error}`));
+
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, []);
+
   // Show/hide float panel (using global float window)
   const showFloatPanelStatus = useCallback(async (
     status: FloatPanelState['status'],
@@ -1112,17 +1159,40 @@ function App() {
   const isWorkflowRunningRef = useRef(false);
 
   // Complete Talk Free workflow: recording -> transcription -> typing
-  const reportTextDelivery = useCallback((result: InputOutcome) => {
+  const reportTextDelivery = useCallback((result: InputOutcome, text: string) => {
     log.info(`[Text delivery] status=${result.status}, method=${result.method}, reason=${result.reason || ''}`);
+
+    if (result.status === 'confirmed' || result.status === 'submitted') {
+      setDeliveryRecovery(null);
+      return;
+    }
+
+    if (result.reason?.includes('ACCESSIBILITY_DENIED')) return;
+
     if (result.status === 'not_submitted' || result.status === 'uncertain') {
-      if (result.reason?.includes('ACCESSIBILITY_DENIED')) return;
+      setDeliveryRecovery({
+        text,
+        status: result.status,
+        reason: result.reason,
+      });
       showToast({
         type: 'warning',
         title: t(result.status === 'uncertain' ? 'textInput.uncertain' : 'textInput.failed'),
-        description: t(result.clipboardAvailable ? 'textInput.clipboardRecovery' : 'textInput.historyRecovery'),
+        description: t('textInput.recoveryAvailable'),
       });
     }
   }, [showToast, t]);
+
+  const copyDeliveryRecovery = useCallback(async () => {
+    if (!deliveryRecovery) return;
+    try {
+      await navigator.clipboard.writeText(deliveryRecovery.text);
+      showToast({ type: 'success', title: t('textInput.copied') });
+      setDeliveryRecovery(null);
+    } catch (error) {
+      log.error(`Failed to copy recovery text: ${error}`);
+    }
+  }, [deliveryRecovery, showToast, t]);
 
   const runVoiceWorkflow = useCallback(async (scene: Scene, audioData?: { duration: number } | null) => {
     // Prevent duplicate workflow runs
@@ -1138,10 +1208,14 @@ function App() {
 
     // Time tracking
     const timings: { step: string; duration: number }[] = [];
-    const recordTime = (step: string, startTime: number) => {
+    const recordTime = (step: string, startTime: number, diagnosticLabel?: string) => {
       const duration = Date.now() - startTime;
       timings.push({ step, duration });
       log.info(`Timing - ${step}: ${duration}ms`);
+      void invoke('record_workflow_timing', {
+        label: diagnosticLabel ?? step,
+        durationMs: duration,
+      }).catch((error) => log.warn(`Failed to persist workflow timing: ${error}`));
       return Date.now();
     };
     let totalStart = Date.now();
@@ -1210,7 +1284,7 @@ function App() {
       // 清空追踪数据
       streamingTextRef.current = '';
 
-      stepStart = recordTime('语音识别', stepStart);
+      stepStart = recordTime('语音识别', totalStart, 'stop_to_asr_result_ms');
 
       // ASR performance is recorded by the backend recognition worker with the
       // real audio/transcription duration. Do not record a second frontend sample
@@ -1360,7 +1434,7 @@ function App() {
       if (llmResult.processed) {
         log.debug(`LLM processed text length: ${llmResult.text.length} chars`);
         recognizedText = llmResult.text;
-        stepStart = recordTime('LLM 后处理', stepStart);
+        stepStart = recordTime('LLM 后处理', stepStart, 'asr_to_llm_result_ms');
 
         // Backend records the real LLM timing. Refresh the frontend estimate cache
         // without maintaining a second, duplicate local performance object here.
@@ -1380,7 +1454,9 @@ function App() {
       // 如果 LLM 失败或文本过长，先输出原文，药丸保持显示错误状态等待用户确认
       if (llmFailed || llmFailedTextTooLong) {
         // 输出原文（fallback）
+        const deliveryStarted = Date.now();
         const result = await typeTextSafe(recognizedText);
+        recordTime('自动输入', deliveryStarted, 'final_text_to_insertion_ms');
 
         // 历史记录保存
         const currentRecorder = recorderRef.current;
@@ -1396,7 +1472,7 @@ function App() {
           wordCount,
         });
         setHistory(prev => [newRecord, ...prev]);
-        reportTextDelivery(result);
+        reportTextDelivery(result, recognizedText);
         log.debug(`Saved history record id=${newRecord.id}, chars=${newRecord.content.length}`);
 
         // 通知首页刷新统计数据
@@ -1425,6 +1501,7 @@ function App() {
       recognizedText = previewText;
 
       let deliveryResult: InputOutcome;
+      const deliveryStarted = Date.now();
       if (llmResult.processed && llmResult.text) {
         // 有 LLM：仅输出 LLM 结果（不输出预览原文）
         log.info(`[Segment Transcribe] Delivering LLM result: ${llmResult.text.length} chars`);
@@ -1435,6 +1512,7 @@ function App() {
         log.info(`[Segment Transcribe] Delivering preview: ${previewText.length} chars`);
         deliveryResult = await typeTextSafe(previewText);
       }
+      recordTime('自动输入', deliveryStarted, 'final_text_to_insertion_ms');
 
       // 历史记录保存（根据是否有 LLM 处理决定保存内容）
       // 使用录音总时长（从开始到结束的时间），更符合用户直觉
@@ -1473,7 +1551,7 @@ function App() {
 
       stepStart = recordTime('历史记录保存', stepStart);
       setHistory(prev => [newRecord, ...prev]);
-      reportTextDelivery(deliveryResult);
+      reportTextDelivery(deliveryResult, historyContent);
       log.debug(`Saved history record id=${newRecord.id}, chars=${newRecord.content.length}`);
 
       // 通知首页刷新统计数据
@@ -2119,6 +2197,14 @@ function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {deliveryRecovery && (
+        <DeliveryRecoveryBanner
+          text={deliveryRecovery.text}
+          onCopy={() => { void copyDeliveryRecovery(); }}
+          onDismiss={() => setDeliveryRecovery(null)}
+        />
       )}
 
       {/* Update Dialog */}

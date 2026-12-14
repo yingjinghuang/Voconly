@@ -316,6 +316,12 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
   const metadataValues = Object.values(dictionary?.learningMetadata ?? {});
   const autoLearnedCount = metadataValues.filter(item => item.source === 'auto').length;
   const manualCount = Math.max(0, (dictionary?.entries?.length ?? 0) - autoLearnedCount);
+  const entryDetails = (dictionary?.entries ?? [])
+    .map((entry) => {
+      const metadata = dictionary?.learningMetadata?.[entry.word.toLowerCase()];
+      return { entry, metadata };
+    })
+    .sort((a, b) => (b.metadata?.lastSeenAt ?? 0) - (a.metadata?.lastSeenAt ?? 0));
 
   return (
     <div>
@@ -435,6 +441,50 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {entryDetails.length > 0 && (
+          <div className="p-3 rounded-xl border border-gray-100 bg-white">
+            <div className="mb-3">
+              <p className="font-semibold text-sm text-gray-900">{t('dictionary.entryDetails')}</p>
+              <p className="text-xs text-gray-500 mt-1">{t('dictionary.entryDetailsDesc')}</p>
+            </div>
+            <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+              {entryDetails.map(({ entry, metadata }) => {
+                const isAuto = metadata?.source === 'auto';
+                return (
+                  <div
+                    key={entry.word}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate text-sm font-semibold text-gray-900">{entry.word}</span>
+                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          isAuto ? 'bg-violet-100 text-violet-700' : 'bg-gray-200 text-gray-600'
+                        }`}>
+                          {t(isAuto ? 'dictionary.sourceAuto' : 'dictionary.sourceManual')}
+                        </span>
+                      </div>
+                      {entry.aliases && entry.aliases.length > 0 && (
+                        <p className="mt-0.5 truncate text-xs text-gray-500">
+                          {t('dictionary.aliases')}: {entry.aliases.join(' / ')}
+                        </p>
+                      )}
+                    </div>
+                    {metadata && (
+                      <div className="shrink-0 text-right text-[10px] leading-4 text-gray-400">
+                        {isAuto && (
+                          <div>{t('dictionary.learnedCount', { count: metadata.correctionCount })}</div>
+                        )}
+                        <div>{Math.round(metadata.confidence * 100)}%</div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

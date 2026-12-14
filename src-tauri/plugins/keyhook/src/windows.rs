@@ -10,6 +10,9 @@ lazy_static! {
     static ref GRAB_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
     /// 当前按下的修饰键
     static ref PRESSED_MODIFIERS: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+    /// Key-down 已被 Voconly 拦截的按键。对应 key-up 必须也被拦截，
+    /// 否则 Windows/当前应用会收到不成对的按键事件。
+    static ref BLOCKED_KEYS_DOWN: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
 }
 
 use std::collections::HashSet;
@@ -204,6 +207,33 @@ fn should_block_key(keycode: &str) -> bool {
     true
 }
 
+fn should_block_event(
+    blocked_keys: &mut HashSet<String>,
+    keycode: &str,
+    is_press: bool,
+    block_press: bool,
+) -> bool {
+    if is_press {
+        if block_press {
+            blocked_keys.insert(keycode.to_string());
+            return true;
+        }
+        return false;
+    }
+
+    // Only suppress a release when Voconly suppressed the matching press.
+    // This preserves normal modifier behavior for combo shortcuts while fixing
+    // standalone modifier shortcuts such as RightAlt.
+    blocked_keys.remove(keycode)
+}
+
+fn remember_blocked_event(keycode: &str, is_press: bool, block_press: bool) -> bool {
+    match BLOCKED_KEYS_DOWN.lock() {
+        Ok(mut blocked) => should_block_event(&mut blocked, keycode, is_press, block_press),
+        Err(_) => block_press && is_press,
+    }
+}
+
 /// 更新修饰键状态
 fn update_modifier_state(keycode: &str, pressed: bool) {
     if !MODIFIER_KEYS.contains(&keycode) {
@@ -232,6 +262,10 @@ pub fn start_hook_thread() {
         guard.clear();
         tracing::debug!("[Keyhook] Cleared pressed modifiers state");
     }
+    if let Ok(mut guard) = BLOCKED_KEYS_DOWN.lock() {
+        guard.clear();
+        tracing::debug!("[Keyhook] Cleared blocked key state");
+    }
 
     // 在启动线程前设置状态
     IS_LISTENING.store(true, Ordering::SeqCst);
@@ -258,10 +292,20 @@ pub fn start_hook_thread() {
                     // 使用 debug 级别避免日志过多影响性能
                     tracing::debug!("[Keyhook] ⌨️ Key event: {} ({})", keycode, event_type);
 
-                    // 更新修饰键状态
-                    update_modifier_state(keycode, is_press);
+                    // For a press, update modifier state before evaluating combo rules.
+                    // For a release, decide from the remembered blocked press first so
+                    // the decision does not depend on which modifier was released first.
+                    let block_event = if is_press {
+                        update_modifier_state(keycode, true);
+                        remember_blocked_event(keycode, true, should_block_key(keycode))
+                    } else {
+                        let blocked = remember_blocked_event(keycode, false, false);
+                        update_modifier_state(keycode, false);
+                        blocked
+                    };
 
-                    // 发送事件到前端
+                    // 发送事件到前端。前端仍然需要完整 down/up 生命周期来
+                    // 驱动快捷键状态，即使系统层事件被拦截。
                     if let Ok(guard) = APP_HANDLE.lock() {
                         if let Some(app) = guard.as_ref() {
                             tracing::debug!("[Keyhook] 📤 Emitting event to frontend: {} ({})", keycode, event_type);
@@ -277,12 +321,11 @@ pub fn start_hook_thread() {
                         tracing::error!("[Keyhook] 🔒 Failed to lock APP_HANDLE");
                     }
 
-                    // 只在按下时检查拦截（按下和释放都要拦截）
-                    if is_press && should_block_key(keycode) {
-                        return None; // 拦截事件
+                    if block_event {
+                        tracing::debug!("[Keyhook] 🚫 Blocking {} {}", keycode, event_type);
+                        return None;
                     }
 
-                    // 放行事件
                     Some(event)
                 }
                 // 放行非键盘事件（鼠标等）
@@ -342,4 +385,35 @@ pub fn stop_hook_thread() {
     }
 
     tracing::debug!("Keyhook stop requested");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_block_event;
+    use std::collections::HashSet;
+
+    #[test]
+    fn blocked_press_also_blocks_matching_release() {
+        let mut blocked = HashSet::new();
+        assert!(should_block_event(&mut blocked, "RightAlt", true, true));
+        assert!(blocked.contains("RightAlt"));
+        assert!(should_block_event(&mut blocked, "RightAlt", false, false));
+        assert!(!blocked.contains("RightAlt"));
+    }
+
+    #[test]
+    fn unblocked_press_does_not_swallow_release() {
+        let mut blocked = HashSet::new();
+        assert!(!should_block_event(&mut blocked, "KeyA", true, false));
+        assert!(!should_block_event(&mut blocked, "KeyA", false, false));
+    }
+
+    #[test]
+    fn combo_target_release_is_independent_of_modifier_release_order() {
+        let mut blocked = HashSet::new();
+        assert!(should_block_event(&mut blocked, "Digit1", true, true));
+        // A modifier may be released before the target key; the remembered target
+        // still suppresses its own release.
+        assert!(should_block_event(&mut blocked, "Digit1", false, false));
+    }
 }

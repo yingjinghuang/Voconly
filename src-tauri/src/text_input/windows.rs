@@ -6,13 +6,22 @@ use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use log::{info, warn};
 use std::{
     mem::size_of,
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     System::DataExchange::{GetClipboardSequenceNumber, GetOpenClipboardWindow},
     UI::{
+        Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationValuePattern,
+            UIA_TextPatternId, UIA_ValuePatternId,
+        },
         Input::KeyboardAndMouse::{GetAsyncKeyState, IsWindowEnabled},
         WindowsAndMessaging::*,
     },
@@ -24,6 +33,20 @@ const POLL: Duration = Duration::from_millis(10);
 const MAX_VERIFY_UNITS: usize = 1_048_576;
 const EM_GETSEL: u32 = 0x00b0;
 const EM_REPLACESEL: u32 = 0x00c2;
+const CORRECTION_WATCH_TIMEOUT: Duration = Duration::from_secs(20);
+const CORRECTION_STABLE_TIME: Duration = Duration::from_millis(700);
+const CORRECTION_POLL: Duration = Duration::from_millis(300);
+const MAX_UIA_TEXT_CHARS: i32 = 8192;
+const CORRECTION_CONTEXT_CHARS: usize = 48;
+
+static CORRECTION_WATCH_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PostInsertionCorrectionPayload {
+    before: String,
+    after: String,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputTarget {
@@ -71,6 +94,251 @@ impl InputTarget {
         let count = unsafe { GetClassNameW(self.hwnd(), &mut buffer) };
         String::from_utf16_lossy(&buffer[..count as usize])
     }
+}
+
+pub fn cancel_correction_watch() {
+    CORRECTION_WATCH_GENERATION.fetch_add(1, Ordering::SeqCst);
+}
+
+fn cap_text(value: String) -> Option<String> {
+    if value.chars().count() > MAX_UIA_TEXT_CHARS as usize {
+        return None;
+    }
+    Some(value)
+}
+
+fn read_uia_text(automation: &IUIAutomation, target: InputTarget) -> Option<String> {
+    if !target.unchanged() {
+        return None;
+    }
+
+    unsafe {
+        let element = automation.GetFocusedElement().ok()?;
+        if element.CurrentProcessId().ok()? as u32 != target.process {
+            return None;
+        }
+        if element.CurrentIsPassword().ok()?.as_bool() {
+            return None;
+        }
+
+        if let Ok(pattern) =
+            element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+        {
+            if let Ok(value) = pattern.CurrentValue() {
+                return cap_text(value.to_string());
+            }
+        }
+
+        let pattern = element
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?;
+        let range = pattern.DocumentRange().ok()?;
+        cap_text(range.GetText(MAX_UIA_TEXT_CHARS).ok()?.to_string())
+    }
+}
+
+fn read_target_text(target: InputTarget, automation: Option<&IUIAutomation>) -> Option<String> {
+    if target.class().eq_ignore_ascii_case("Edit") {
+        return read_edit(target).map(|value| String::from_utf16_lossy(&value));
+    }
+    automation.and_then(|uia| read_uia_text(uia, target))
+}
+
+fn unique_inserted_range(text: &str, inserted: &str) -> Option<(usize, usize)> {
+    if inserted.is_empty() {
+        return None;
+    }
+
+    let matches: Vec<usize> = text.match_indices(inserted).map(|(index, _)| index).collect();
+    if matches.len() != 1 {
+        return None;
+    }
+
+    let start_bytes = matches[0];
+    let end_bytes = start_bytes + inserted.len();
+    let start_chars = text[..start_bytes].chars().count();
+    let end_chars = start_chars + text[start_bytes..end_bytes].chars().count();
+    Some((start_chars, end_chars))
+}
+
+fn slice_chars(chars: &[char], start: usize, end: usize) -> String {
+    chars[start.min(chars.len())..end.min(chars.len())]
+        .iter()
+        .collect()
+}
+
+/// Return a small before/after context only when the edit is wholly scoped to
+/// the text Voconly just inserted. Changes elsewhere in the editor are rejected.
+fn scoped_correction_context(
+    baseline: &str,
+    current: &str,
+    inserted: &str,
+) -> Option<(String, String)> {
+    if baseline == current {
+        return None;
+    }
+
+    let (insert_start, insert_end) = unique_inserted_range(baseline, inserted)?;
+    let before: Vec<char> = baseline.chars().collect();
+    let after: Vec<char> = current.chars().collect();
+
+    let mut prefix = 0usize;
+    while prefix < before.len().min(after.len()) && before[prefix] == after[prefix] {
+        prefix += 1;
+    }
+
+    let mut suffix = 0usize;
+    while suffix < before.len().saturating_sub(prefix)
+        && suffix < after.len().saturating_sub(prefix)
+        && before[before.len() - 1 - suffix] == after[after.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let before_end = before.len().saturating_sub(suffix);
+    let after_end = after.len().saturating_sub(suffix);
+
+    let is_insertion = prefix == before_end;
+    let edit_within_inserted = if is_insertion {
+        prefix > insert_start && prefix < insert_end
+    } else {
+        prefix >= insert_start && before_end <= insert_end && prefix < before_end
+    };
+    if !edit_within_inserted {
+        return None;
+    }
+
+    let context_start = prefix.saturating_sub(CORRECTION_CONTEXT_CHARS);
+    let before_context_end = (before_end + CORRECTION_CONTEXT_CHARS).min(before.len());
+    let after_context_end = (after_end + CORRECTION_CONTEXT_CHARS).min(after.len());
+
+    Some((
+        slice_chars(&before, context_start, before_context_end),
+        slice_chars(&after, context_start, after_context_end),
+    ))
+}
+
+pub fn start_correction_watch(app: AppHandle, target: InputTarget, inserted: String) {
+    if inserted.trim().is_empty() {
+        return;
+    }
+
+    let generation = CORRECTION_WATCH_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    thread::spawn(move || {
+        // Give the target a moment to materialize the submitted text before
+        // capturing our baseline.
+        thread::sleep(Duration::from_millis(100));
+        if generation != CORRECTION_WATCH_GENERATION.load(Ordering::SeqCst)
+            || !target.unchanged()
+        {
+            return;
+        }
+
+        let needs_uia = !target.class().eq_ignore_ascii_case("Edit");
+        let mut com_initialized = false;
+        let automation = if needs_uia {
+            unsafe {
+                let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+                if hr.is_err() {
+                    None
+                } else {
+                    com_initialized = true;
+                    CoCreateInstance::<_, IUIAutomation>(
+                        &CUIAutomation,
+                        None,
+                        CLSCTX_INPROC_SERVER,
+                    )
+                    .ok()
+                }
+            }
+        } else {
+            None
+        };
+
+        // Rich/web editors can materialize a synthetic paste slightly after the
+        // submission call returns. Retry the baseline briefly, but only while
+        // the exact original target remains focused.
+        let baseline_started = Instant::now();
+        let baseline = loop {
+            if generation != CORRECTION_WATCH_GENERATION.load(Ordering::SeqCst)
+                || !target.unchanged()
+            {
+                if com_initialized {
+                    unsafe { CoUninitialize() };
+                }
+                return;
+            }
+
+            if let Some(value) = read_target_text(target, automation.as_ref()) {
+                if unique_inserted_range(&value, &inserted).is_some() {
+                    break value;
+                }
+            }
+
+            if baseline_started.elapsed() >= Duration::from_secs(1) {
+                if com_initialized {
+                    unsafe { CoUninitialize() };
+                }
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        };
+
+        let started = Instant::now();
+        let mut pending: Option<(String, String, String, Instant)> = None;
+
+        while started.elapsed() < CORRECTION_WATCH_TIMEOUT
+            && generation == CORRECTION_WATCH_GENERATION.load(Ordering::SeqCst)
+            && target.unchanged()
+        {
+            thread::sleep(CORRECTION_POLL);
+            if generation != CORRECTION_WATCH_GENERATION.load(Ordering::SeqCst)
+                || !target.unchanged()
+            {
+                break;
+            }
+            let Some(current) = read_target_text(target, automation.as_ref()) else {
+                break;
+            };
+
+            if current == baseline {
+                pending = None;
+                continue;
+            }
+
+            let Some((before, after)) =
+                scoped_correction_context(&baseline, &current, &inserted)
+            else {
+                // A change happened, but not solely inside Voconly's inserted
+                // region. Stop rather than observe unrelated user editing.
+                break;
+            };
+
+            match &mut pending {
+                Some((_, pending_after, snapshot, stable_since)) if snapshot == &current => {
+                    if stable_since.elapsed() >= CORRECTION_STABLE_TIME {
+                        let payload = PostInsertionCorrectionPayload {
+                            before: before.clone(),
+                            after: pending_after.clone(),
+                        };
+                        if let Err(error) = app.emit("post-insertion-correction", payload) {
+                            warn!("[correction_watch] Failed to emit correction: {error}");
+                        } else {
+                            info!("[correction_watch] Emitted scoped post-insertion correction");
+                        }
+                        break;
+                    }
+                }
+                _ => {
+                    pending = Some((before, after, current, Instant::now()));
+                }
+            }
+        }
+
+        if com_initialized {
+            unsafe { CoUninitialize() };
+        }
+    });
 }
 
 fn outcome(
@@ -427,5 +695,61 @@ fn paste_clipboard(text: &str, target: InputTarget, terminal: bool) -> InputOutc
             "paste_sent_unverified",
             true,
         )
+    }
+}
+
+
+#[cfg(test)]
+mod correction_watch_tests {
+    use super::scoped_correction_context;
+
+    #[test]
+    fn scopes_spelling_fix_inside_inserted_text() {
+        let baseline = "Prefix I bought this at Hoffer yesterday suffix";
+        let current = "Prefix I bought this at Hofer yesterday suffix";
+        let (before, after) =
+            scoped_correction_context(baseline, current, "I bought this at Hoffer yesterday")
+                .expect("correction should be scoped");
+        assert!(before.contains("Hoffer"));
+        assert!(after.contains("Hofer"));
+    }
+
+    #[test]
+    fn rejects_edit_outside_inserted_text() {
+        assert!(scoped_correction_context(
+            "Prefix Hoffer suffix",
+            "Changed Hoffer suffix",
+            "Hoffer",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn rejects_typing_after_inserted_text() {
+        assert!(scoped_correction_context(
+            "Prefix Hoffer",
+            "Prefix Hoffer extra",
+            "Hoffer",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn rejects_ambiguous_repeated_inserted_text() {
+        assert!(scoped_correction_context(
+            "Hoffer and Hoffer",
+            "Hofer and Hoffer",
+            "Hoffer",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn accepts_character_insertion_inside_term() {
+        let (before, after) =
+            scoped_correction_context("Use Mapilary now", "Use Mapillary now", "Mapilary")
+                .expect("internal insertion should be scoped");
+        assert!(before.contains("Mapilary"));
+        assert!(after.contains("Mapillary"));
     }
 }

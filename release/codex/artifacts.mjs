@@ -11,7 +11,7 @@ const packageSection = manifest.split(/^\[package\][ \t]*\r?$/m)[1]?.split(/^\[/
 const version = packageSection?.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 assert.match(version ?? "", /^\d+\.\d+\.\d+$/, "A three-part Cargo package version is required");
 
-const installer = "Voconly_" + version + "_x64-setup.exe";
+const builtInstaller = "Voconly_" + version + "_x64-setup.exe";
 const commit = process.env.GITHUB_SHA ?? "";
 const repository = process.env.GITHUB_REPOSITORY ?? "";
 const ref = process.env.GITHUB_REF ?? "";
@@ -21,10 +21,15 @@ assert.match(repository, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "GITHUB_REPOSITOR
 assert.match(runId, /^\d+$/, "GITHUB_RUN_ID is required");
 assert.ok(ref.startsWith("refs/"), "GITHUB_REF is required");
 
+const isReleaseBuild = ref.startsWith("refs/tags/") || process.env.CODEX_RELEASE_BUILD === "true";
+const installer = isReleaseBuild
+  ? builtInstaller
+  : "Voconly_" + version + "-dev-" + commit.slice(0, 7) + "_x64-setup.exe";
+
 if (ref.startsWith("refs/tags/")) {
   assert.equal(ref, "refs/tags/codex-v" + version, "Release tag must match the Cargo version");
 }
-if (ref.startsWith("refs/tags/") || process.env.CODEX_RELEASE_BUILD === "true") {
+if (isReleaseBuild) {
   assert.ok(
     fs.existsSync(path.join(root, "release/codex", "codex-v" + version + ".md")),
     "Version-specific release notes are required before publishing",
@@ -64,7 +69,7 @@ if (mode === "metadata") {
   }
   console.log(JSON.stringify({ version, installer, source_commit: commit }));
 } else if (mode === "prepare") {
-  const source = path.join(root, "src-tauri/target/release/bundle/nsis", installer);
+  const source = path.join(root, "src-tauri/target/release/bundle/nsis", builtInstaller);
   assert.ok(fs.statSync(source).size > 0, "The expected NSIS installer was not produced");
   fs.mkdirSync(output, { recursive: true });
   fs.copyFileSync(source, path.join(output, installer));
@@ -80,6 +85,7 @@ if (mode === "metadata") {
       source_ref: ref,
       workflow_run_id: runId,
       target: "windows-x86_64",
+      channel: isReleaseBuild ? "release" : "ci",
       installer,
       installer_sha256: sha256,
     }, null, 2) + "\n",

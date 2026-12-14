@@ -9,6 +9,8 @@ import {
   type AudioData,
 } from '../services/audio';
 import { createLogger } from '../services/log';
+import { invoke } from '../utils/tauri';
+import { playRecordingCue } from '../services/recordingCues';
 
 // 创建日志记录器
 const log = createLogger('Recorder');
@@ -30,6 +32,8 @@ interface UseRecorderOptions {
   onError?: (error: string) => void;
   /** Use VAD-based recording from Rust backend (default: true) */
   useVad?: boolean;
+  /** Play subtle start/stop/error cues (default: true) */
+  soundCuesEnabled?: boolean;
 }
 
 interface UseRecorderReturn {
@@ -63,10 +67,20 @@ interface UseRecorderReturn {
  * - Convert audio to WAV format for Whisper
  */
 export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn {
-  const { maxDuration = 180, deviceId, sceneId, onRecordingStarted, onRecordingStopped, onError, useVad = true } = options;
+  const {
+    maxDuration = 180,
+    deviceId,
+    sceneId,
+    onRecordingStarted,
+    onRecordingStopped,
+    onError,
+    useVad = true,
+    soundCuesEnabled = true,
+  } = options;
   const [status, setStatus] = useState<RecorderStatus>('idle');
   const [lastAudioData, setLastAudioData] = useState<AudioData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const transitionRef = useRef<'idle' | 'starting' | 'recording' | 'stopping'>('idle');
 
   // Keep status in a ref for use in callbacks (avoids closure stale state)
   const statusRef = useRef(status);
@@ -91,12 +105,32 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
   }, []);
 
   const start = useCallback(async (overrideSceneId?: string): Promise<boolean> => {
+    if (transitionRef.current !== 'idle') {
+      log.debug(`Ignoring start while recorder transition is ${transitionRef.current}`);
+      return false;
+    }
+
+    transitionRef.current = 'starting';
     clearError();
     const effectiveSceneId = overrideSceneId ?? sceneId;
     const startTime = performance.now();
     console.log(`[TIMING] [Recorder] start() 函数入口 - at: ${Date.now()}ms (from start: 0ms)`);
 
     try {
+      // Capture the intended editor before the start cue. The backend keeps
+      // this shortcut-time target through the short sound delay.
+      try {
+        await invoke('prepare_recording_target');
+      } catch (error) {
+        log.warn(`Failed to prepare recording target; start command will fall back: ${error}`);
+      }
+
+      if (soundCuesEnabled) {
+        await playRecordingCue('start');
+        // Keep a small safety gap so the cue cannot become the first microphone frame.
+        await new Promise(resolve => window.setTimeout(resolve, 35));
+      }
+
       if (useVad) {
         // Use VAD-based recording from Rust backend
         console.log(`[TIMING] [Recorder] 调用 startVadRecording 前 - elapsed: ${performance.now() - startTime}ms`);
@@ -108,12 +142,19 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
         if (!success) {
           const errMsg = '启动录音失败';
           setError(errMsg);
+          transitionRef.current = 'idle';
+          if (soundCuesEnabled) void playRecordingCue('error');
           onErrorRef.current?.(errMsg);
           return false;
         }
 
         statusRef.current = 'recording';
+        transitionRef.current = 'recording';
         setStatus('recording');
+        void invoke('record_workflow_timing', {
+          label: 'shortcut_to_recording_ready_ms',
+          durationMs: Math.round(performance.now() - startTime),
+        }).catch((error) => log.warn(`Failed to persist recording startup timing: ${error}`));
         log.debug('Recording started successfully');
         onRecordingStartedRef.current?.();
         return true;
@@ -127,6 +168,8 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
           const errMsg = '无法获取麦克风权限，请检查系统设置';
           log.error('Permission denied');
           setError(errMsg);
+          transitionRef.current = 'idle';
+          if (soundCuesEnabled) void playRecordingCue('error');
           onErrorRef.current?.(errMsg);
           return false;
         }
@@ -139,12 +182,19 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
           const errMsg = '启动录音失败';
           log.error('startRecordingService failed');
           setError(errMsg);
+          transitionRef.current = 'idle';
+          if (soundCuesEnabled) void playRecordingCue('error');
           onErrorRef.current?.(errMsg);
           return false;
         }
 
         statusRef.current = 'recording';
+        transitionRef.current = 'recording';
         setStatus('recording');
+        void invoke('record_workflow_timing', {
+          label: 'shortcut_to_recording_ready_ms',
+          durationMs: Math.round(performance.now() - startTime),
+        }).catch((error) => log.warn(`Failed to persist recording startup timing: ${error}`));
         log.debug('Calling onRecordingStarted callback');
         onRecordingStartedRef.current?.();
         log.debug('Recording started successfully');
@@ -154,10 +204,12 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
       const errorMessage = err instanceof Error ? err.message : String(err);
       log.error(`Error in start(): ${errorMessage}`);
       setError(errorMessage);
+      transitionRef.current = 'idle';
+      if (soundCuesEnabled) void playRecordingCue('error');
       onErrorRef.current?.(errorMessage);
       return false;
     }
-  }, [maxDuration, deviceId, sceneId, clearError, useVad]);
+  }, [maxDuration, deviceId, sceneId, clearError, useVad, soundCuesEnabled]);
 
   const stop = useCallback(async (): Promise<AudioData | null> => {
     clearError();
@@ -166,10 +218,12 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
     const currentStatus = statusRef.current;
     log.debug(`stop() called, current status: ${currentStatus}`);
 
-    if (currentStatus !== 'recording') {
-      log.warn(`No active recording to stop, status is: ${currentStatus}`);
+    if (currentStatus !== 'recording' || transitionRef.current !== 'recording') {
+      log.warn(`No stoppable recording: status=${currentStatus}, transition=${transitionRef.current}`);
       return null;
     }
+
+    transitionRef.current = 'stopping';
 
     try {
       if (useVad) {
@@ -182,7 +236,9 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
         // In VAD mode, audio is already processed during recording via streaming transcription
         // No need to read file or create blob
         statusRef.current = 'idle';
+        transitionRef.current = 'idle';
         setStatus('idle');
+        if (soundCuesEnabled) void playRecordingCue('stop');
         onRecordingStoppedRef.current?.(null);  // Pass null - audio already processed
         return null;
       } else {
@@ -207,7 +263,9 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
         }
 
         statusRef.current = 'idle';
+        transitionRef.current = 'idle';
         setStatus('idle');
+        if (soundCuesEnabled) void playRecordingCue('stop');
         return audioData;
       }
     } catch (err) {
@@ -216,15 +274,17 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
       setError(errorMessage);
       onErrorRef.current?.(errorMessage);
       statusRef.current = 'idle';
+      transitionRef.current = 'idle';
       setStatus('idle');
       return null;
     }
-  }, [clearError, useVad]);
+  }, [clearError, useVad, soundCuesEnabled]);
 
   // Cancel recording - reset state without triggering callbacks
   const cancel = useCallback((): void => {
     log.debug('cancel() called, resetting recorder state');
     statusRef.current = 'idle';
+    transitionRef.current = 'idle';
     setStatus('idle');
     setError(null);
     // Don't trigger any callbacks - just reset state
