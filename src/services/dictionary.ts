@@ -27,9 +27,9 @@ export async function getUserDictionary(): Promise<UserDictionary> {
 /**
  * 保存用户词典
  */
-export async function saveUserDictionary(dictionary: UserDictionary): Promise<void> {
+export async function saveUserDictionary(dictionary: UserDictionary): Promise<UserDictionary> {
   log.debug(`saveUserDictionary: entries=${dictionary.entries.length}`);
-  return invoke<void>('save_user_dictionary', { dictionary });
+  return invoke<UserDictionary>('save_user_dictionary', { dictionary });
 }
 
 /**
