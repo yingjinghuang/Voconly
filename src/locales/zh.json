@@ -3,7 +3,15 @@
     "failed": "自动插入未执行",
     "uncertain": "无法确认文字是否已插入，请先检查输入框",
     "clipboardRecovery": "结果已保留在剪贴板和历史记录中；确认未插入后，可手动粘贴。",
-    "historyRecovery": "结果已保留在历史记录中，可从历史记录复制。"
+    "historyRecovery": "结果已保留在历史记录中，可从历史记录复制。",
+    "recoveryAvailable": "文字已保留，可直接重试或复制，不会丢失。",
+    "recoveryTitle": "自动输入没有完成",
+    "recoveryRetrySafe": "这次确认没有提交。请先点回目标输入框，再点击“重试”。",
+    "recoveryCopyOnly": "无法确认是否已经插入，为避免重复，不提供自动重试；请先检查输入框，需要时复制文字。",
+    "retry": "重试",
+    "copy": "复制",
+    "dismiss": "关闭",
+    "copied": "文字已复制"
   },
   "app": {
     "name": "Voconly",
