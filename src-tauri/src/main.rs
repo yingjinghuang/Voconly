@@ -522,7 +522,17 @@ async fn simulate_input(app: AppHandle, text: String) -> Result<text_input::Inpu
             outcome.status, outcome.method, outcome.reason, outcome.clipboard_available, start.elapsed().as_millis());
 
         if matches!(outcome.status, InputStatus::Confirmed | InputStatus::Submitted) {
-            text_input::windows::start_correction_watch(app.clone(), target, text.clone());
+            // Respect the Personal Vocabulary privacy/control switch at the
+            // observation boundary: when auto-learning is disabled, do not
+            // start UI Automation correction monitoring at all.
+            let auto_learn_enabled = load_config()
+                .map(|result| result.config.user_dictionary.auto_learn)
+                .unwrap_or(false);
+            if auto_learn_enabled {
+                text_input::windows::start_correction_watch(app.clone(), target, text.clone());
+            } else {
+                info!("[correction_watch] Auto-learning disabled; correction watch not started");
+            }
         }
 
         Ok(outcome)
