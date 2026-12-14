@@ -651,7 +651,13 @@
     "suggestions": "建议添加",
     "suggestionsDesc": "这些词出现过可信的局部纠正，但证据还不足以自动加入。",
     "acceptSuggestion": "添加",
-    "ignoreSuggestion": "忽略"
+    "ignoreSuggestion": "忽略",
+    "entryDetails": "词汇来源",
+    "entryDetailsDesc": "查看每个词是手动添加还是自动学习，以及学习证据。",
+    "sourceAuto": "自动学习",
+    "sourceManual": "手动添加",
+    "aliases": "常见识别",
+    "learnedCount": "纠正 {{count}} 次"
   },
   "llmConfig": {
     "title": "LLM 配置",
