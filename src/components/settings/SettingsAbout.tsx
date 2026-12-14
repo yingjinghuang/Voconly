@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { openUrl } from '@tauri-apps/plugin-opener';
 import UpdateDialog from '../UpdateDialog';
 import { checkForUpdates, getBuildInfo, getCurrentVersion, type BuildInfo } from '../../services/updater';
 import { CODEX_RELEASES_URL } from '../../services/distribution';
