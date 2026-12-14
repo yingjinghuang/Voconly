@@ -1212,10 +1212,14 @@ function App() {
 
     // Time tracking
     const timings: { step: string; duration: number }[] = [];
-    const recordTime = (step: string, startTime: number) => {
+    const recordTime = (step: string, startTime: number, diagnosticLabel?: string) => {
       const duration = Date.now() - startTime;
       timings.push({ step, duration });
       log.info(`Timing - ${step}: ${duration}ms`);
+      void invoke('record_workflow_timing', {
+        label: diagnosticLabel ?? step,
+        durationMs: duration,
+      }).catch((error) => log.warn(`Failed to persist workflow timing: ${error}`));
       return Date.now();
     };
     let totalStart = Date.now();
@@ -1284,7 +1288,7 @@ function App() {
       // 清空追踪数据
       streamingTextRef.current = '';
 
-      stepStart = recordTime('语音识别', stepStart);
+      stepStart = recordTime('语音识别', totalStart, 'stop_to_asr_result_ms');
 
       // ASR performance is recorded by the backend recognition worker with the
       // real audio/transcription duration. Do not record a second frontend sample
@@ -1434,7 +1438,7 @@ function App() {
       if (llmResult.processed) {
         log.debug(`LLM processed text length: ${llmResult.text.length} chars`);
         recognizedText = llmResult.text;
-        stepStart = recordTime('LLM 后处理', stepStart);
+        stepStart = recordTime('LLM 后处理', stepStart, 'asr_to_llm_result_ms');
 
         // Backend records the real LLM timing. Refresh the frontend estimate cache
         // without maintaining a second, duplicate local performance object here.
@@ -1454,7 +1458,9 @@ function App() {
       // 如果 LLM 失败或文本过长，先输出原文，药丸保持显示错误状态等待用户确认
       if (llmFailed || llmFailedTextTooLong) {
         // 输出原文（fallback）
+        const deliveryStarted = Date.now();
         const result = await typeTextSafe(recognizedText);
+        recordTime('自动输入', deliveryStarted, 'final_text_to_insertion_ms');
 
         // 历史记录保存
         const currentRecorder = recorderRef.current;
@@ -1499,6 +1505,7 @@ function App() {
       recognizedText = previewText;
 
       let deliveryResult: InputOutcome;
+      const deliveryStarted = Date.now();
       if (llmResult.processed && llmResult.text) {
         // 有 LLM：仅输出 LLM 结果（不输出预览原文）
         log.info(`[Segment Transcribe] Delivering LLM result: ${llmResult.text.length} chars`);
@@ -1509,6 +1516,7 @@ function App() {
         log.info(`[Segment Transcribe] Delivering preview: ${previewText.length} chars`);
         deliveryResult = await typeTextSafe(previewText);
       }
+      recordTime('自动输入', deliveryStarted, 'final_text_to_insertion_ms');
 
       // 历史记录保存（根据是否有 LLM 处理决定保存内容）
       // 使用录音总时长（从开始到结束的时间），更符合用户直觉
