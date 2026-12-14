@@ -630,7 +630,14 @@
     "comingSoon": "功能开发中",
     "active": "已启用",
     "enabledToast": "词典已启用，LLM 将参考词典处理文本",
-    "disabledToast": "词典已禁用"
+    "disabledToast": "词典已禁用",
+    "autoLearn": "自动学习个人词汇",
+    "autoLearnDesc": "从局部、稳定的识别纠正中学习拼写和大小写；不会把整句润色加入词典",
+    "learningSummary": "自动学习 {{auto}} 个 · 手动添加 {{manual}} 个",
+    "suggestions": "建议添加",
+    "suggestionsDesc": "这些词出现过可信的局部纠正，但证据还不足以自动加入。",
+    "acceptSuggestion": "添加",
+    "ignoreSuggestion": "忽略"
   },
   "llmConfig": {
     "title": "LLM 配置",
