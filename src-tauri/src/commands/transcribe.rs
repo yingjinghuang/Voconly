@@ -421,7 +421,10 @@ fn build_gpt_transcribe_prompt(
                     .filter_map(|alias| safe_asr_hint(alias))
                     .collect();
                 if aliases.is_empty() {
-                    None
+                    Some(format!(
+                        "When this personal name or term is spoken, use the spelling {}.",
+                        word
+                    ))
                 } else {
                     Some(format!(
                         "{} may be pronounced like {}; when that name or term is spoken, spell it as {}.",
