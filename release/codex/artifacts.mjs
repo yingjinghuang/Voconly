@@ -21,7 +21,7 @@ assert.match(repository, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "GITHUB_REPOSITOR
 assert.match(runId, /^\d+$/, "GITHUB_RUN_ID is required");
 assert.ok(ref.startsWith("refs/"), "GITHUB_REF is required");
 
-const isReleaseBuild = ref.startsWith("refs/tags/") || process.env.CODEX_RELEASE_BUILD === "true";
+const isReleaseBuild = ref.startsWith("refs/tags/") || process.env.CODEX_RELEASE_BUILD === "true" || process.env.RELEASE_FROM_BRANCH === "true";
 const installer = isReleaseBuild
   ? builtInstaller
   : "Voconly_" + version + "-dev-" + commit.slice(0, 7) + "_x64-setup.exe";
