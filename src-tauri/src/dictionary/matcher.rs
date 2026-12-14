@@ -191,7 +191,7 @@ impl DictionaryMatcher {
         for entry in &self.entries {
             // 检查词条本身
             let score = self.calculate_score(&word_lower, &entry.word);
-            if score < self.threshold {
+            if score <= self.threshold {
                 match &best_match {
                     None => best_match = Some((entry.word.clone(), score)),
                     Some((_, best_score)) if score < *best_score => {
@@ -204,7 +204,7 @@ impl DictionaryMatcher {
             // 检查别名
             for alias in &entry.aliases {
                 let alias_score = self.calculate_score(&word_lower, alias);
-                if alias_score < self.threshold {
+                if alias_score <= self.threshold {
                     match &best_match {
                         None => best_match = Some((entry.word.clone(), alias_score)),
                         Some((_, best_score)) if alias_score < *best_score => {
