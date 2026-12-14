@@ -1989,9 +1989,10 @@ function App() {
             {activeNav === 'dictionary' && config && (
               <SettingsDictionary
                 config={config}
-                onSave={async (newConfig) => {
+                onSave={(newConfig) => {
+                  // Dictionary commands persist and reconcile their own state in
+                  // AppServices. Do not write a second stale config copy here.
                   setConfig(newConfig);
-                  await saveConfig(newConfig);
                 }}
               />
             )}
