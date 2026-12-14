@@ -613,7 +613,14 @@
     "comingSoon": "Coming Soon",
     "active": "Active",
     "enabledToast": "Dictionary enabled. LLM will reference it when processing text",
-    "disabledToast": "Dictionary disabled"
+    "disabledToast": "Dictionary disabled",
+    "autoLearn": "Learn vocabulary automatically",
+    "autoLearnDesc": "Learn spelling, casing, and spacing from small stable corrections without turning sentence rewrites into dictionary entries",
+    "learningSummary": "{{auto}} auto-learned · {{manual}} manual",
+    "suggestions": "Suggested terms",
+    "suggestionsDesc": "These terms have a credible local correction but not enough evidence for automatic promotion yet.",
+    "acceptSuggestion": "Add",
+    "ignoreSuggestion": "Ignore"
   },
   "llmConfig": {
     "title": "LLM Configuration",
