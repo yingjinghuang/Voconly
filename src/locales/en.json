@@ -107,7 +107,11 @@
       "editPrompt": "Edit Prompt"
     },
     "about": {
-      "subtitle": "Local voice-to-text desktop app, a local-first AI voice input assistant",
+      "subtitle": "Cloud-first Personal voice input assistant",
+      "productIntro": "is a free, open-source AI voice input assistant.",
+      "dataFlow": "The Personal build sends microphone audio to your configured cloud ASR, optionally sends the recognized text to the selected LLM for polishing, then delivers the result to the active app.",
+      "privacyFlow": "Microphone audio is sent to the ASR provider you configure. Recognized text is sent to an LLM provider only when polishing is enabled.",
+      "buildIdentity": "Build: {{channel}} · {{commit}}",
       "update": "Update",
       "currentVersion": "Current version v{{version}}",
       "checkUpdate": "Check for Updates",
@@ -847,6 +851,7 @@
     "cancel": "Cancel",
     "installLater": "Install Later",
     "installNow": "Install Now",
+    "openRelease": "Open Release",
     "tryAgain": "Try Again",
     "remindLimit": "Reminder limit reached for today"
   },
