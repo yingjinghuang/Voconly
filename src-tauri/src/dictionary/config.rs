@@ -98,3 +98,54 @@ impl Default for UserDictionary {
         }
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_dictionary_defaults_adaptive_fields() {
+        let dictionary: UserDictionary = serde_json::from_str(
+            r#"{
+                "enabled": true,
+                "entries": [{"word": "Hofer", "aliases": []}],
+                "threshold": 0.13
+            }"#,
+        )
+        .unwrap();
+
+        assert!(dictionary.auto_learn);
+        assert!(dictionary.learning_metadata.is_empty());
+        assert!(dictionary.suggestions.is_empty());
+        assert!(dictionary.ignored_suggestions.is_empty());
+        assert_eq!(dictionary.entries[0].word, "Hofer");
+    }
+
+    #[test]
+    fn adaptive_dictionary_round_trips_metadata() {
+        let mut dictionary = UserDictionary::default();
+        dictionary.enabled = true;
+        dictionary.entries.push(DictionaryEntry {
+            word: "DINOv3".to_string(),
+            aliases: vec!["Dino V3".to_string()],
+        });
+        dictionary.learning_metadata.insert(
+            "dinov3".to_string(),
+            DictionaryLearningMetadata {
+                source: "auto".to_string(),
+                confidence: 0.98,
+                seen_count: 2,
+                correction_count: 2,
+                last_seen_at: 123,
+            },
+        );
+
+        let json = serde_json::to_string(&dictionary).unwrap();
+        let restored: UserDictionary = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(restored.entries[0].word, "DINOv3");
+        assert_eq!(restored.learning_metadata["dinov3"].source, "auto");
+        assert_eq!(restored.learning_metadata["dinov3"].correction_count, 2);
+    }
+}
