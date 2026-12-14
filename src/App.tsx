@@ -1183,13 +1183,6 @@ function App() {
     }
   }, [showToast, t]);
 
-  const retryDeliveryRecovery = useCallback(async () => {
-    if (!deliveryRecovery || deliveryRecovery.status !== 'not_submitted') return;
-    const text = deliveryRecovery.text;
-    const result = await typeTextSafe(text);
-    reportTextDelivery(result, text);
-  }, [deliveryRecovery, reportTextDelivery]);
-
   const copyDeliveryRecovery = useCallback(async () => {
     if (!deliveryRecovery) return;
     try {
@@ -2209,8 +2202,8 @@ function App() {
       {deliveryRecovery && (
         <DeliveryRecoveryBanner
           text={deliveryRecovery.text}
-          canRetry={deliveryRecovery.status === 'not_submitted'}
-          onRetry={() => { void retryDeliveryRecovery(); }}
+          canRetry={false}
+          onRetry={() => {}}
           onCopy={() => { void copyDeliveryRecovery(); }}
           onDismiss={() => setDeliveryRecovery(null)}
         />
