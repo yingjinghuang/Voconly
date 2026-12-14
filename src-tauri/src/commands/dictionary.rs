@@ -58,7 +58,7 @@ pub fn get_user_dictionary(services: State<'_, AppServices>) -> Result<UserDicti
 #[tauri::command]
 pub fn save_user_dictionary(
     services: State<'_, AppServices>,
-    dictionary: UserDictionary,
+    mut dictionary: UserDictionary,
 ) -> Result<(), String> {
     log::info!(
         "[Dictionary] Saving dictionary, enabled: {}, entries: {}, auto_learn: {}",
@@ -71,6 +71,33 @@ pub fn save_user_dictionary(
         .config
         .lock()
         .map_err(|e| format!("Failed to lock config: {}", e))?;
+
+    // If the user manually removes an auto-learned term, treat that as an
+    // explicit rejection. Otherwise the learner could add the same term back
+    // a few dictations later.
+    for previous in &config.user_dictionary.entries {
+        let key = previous.word.to_lowercase();
+        let was_auto = config
+            .user_dictionary
+            .learning_metadata
+            .get(&key)
+            .is_some_and(|meta| meta.source == "auto");
+        let still_present = dictionary
+            .entries
+            .iter()
+            .any(|entry| entry.word.eq_ignore_ascii_case(&previous.word));
+        if was_auto && !still_present {
+            let ignored = ignored_word_key(&previous.word);
+            if !dictionary.ignored_suggestions.contains(&ignored) {
+                dictionary.ignored_suggestions.push(ignored);
+            }
+        }
+    }
+    if dictionary.ignored_suggestions.len() > MAX_IGNORED_SUGGESTIONS {
+        let remove = dictionary.ignored_suggestions.len() - MAX_IGNORED_SUGGESTIONS;
+        dictionary.ignored_suggestions.drain(0..remove);
+    }
+
     config.user_dictionary = dictionary;
     persist_config(&config)?;
 
