@@ -107,7 +107,11 @@
       "editPrompt": "编辑提示词"
     },
     "about": {
-      "subtitle": "本地语音转文字桌面应用，本地优先的 AI 语音输入助手",
+      "subtitle": "Cloud-first Personal 语音输入助手",
+      "productIntro": "是一款免费、开源的 AI 语音输入助手。",
+      "dataFlow": "Personal 版默认通过你配置的云端 ASR 将语音转换为文字，再按场景选择是否交给 LLM 润色，最后输入到当前应用。",
+      "privacyFlow": "麦克风音频会发送给你配置的 ASR 服务；只有启用润色时，识别后的文字才会发送给对应 LLM 服务。",
+      "buildIdentity": "构建：{{channel}} · {{commit}}",
       "update": "更新",
       "currentVersion": "当前版本 v{{version}}",
       "checkUpdate": "检查更新",
@@ -864,6 +868,7 @@
     "cancel": "取消",
     "installLater": "稍后安装",
     "installNow": "立即安装",
+    "openRelease": "打开发布页面",
     "tryAgain": "重试",
     "remindLimit": "今日提醒次数已达上限"
   },
