@@ -14,7 +14,6 @@ function getContext(): AudioContext {
 }
 
 function envelope(
-  ctx: AudioContext,
   gain: GainNode,
   startAt: number,
   durationMs: number,
@@ -42,7 +41,7 @@ function tone(
   oscillator.frequency.setValueAtTime(fromHz, startAt);
   oscillator.frequency.exponentialRampToValueAtTime(toHz, startAt + durationMs / 1000);
 
-  envelope(ctx, gain, startAt, durationMs, peak);
+  envelope(gain, startAt, durationMs, peak);
   oscillator.connect(gain);
   gain.connect(ctx.destination);
 
