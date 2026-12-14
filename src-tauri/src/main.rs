@@ -85,6 +85,11 @@ struct AppState {
     is_recording: Mutex<bool>,
     // 最近一次录音链路诊断，便于复制给维护者定位问题。
     last_recording_diagnostic: Mutex<RecordingDiagnostic>,
+    // Windows: lock the exact editor target that was focused when recording began.
+    // Delivery later uses this target instead of blindly pasting into whatever is
+    // focused after transcription/LLM processing.
+    #[cfg(windows)]
+    recording_input_target: Mutex<Option<text_input::windows::InputTarget>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -473,12 +478,28 @@ async fn simulate_input(app: AppHandle, text: String) -> Result<text_input::Inpu
     use text_input::{InputOutcome, InputStatus, windows::InputTarget};
     let start = Instant::now();
     info!("[simulate_input] START chars={}", text.chars().count());
-    let target = match InputTarget::capture() {
-        Ok(target) => target,
-        Err(reason) => {
-            warn!("[simulate_input] NOT_SUBMITTED reason={reason}");
-            return Ok(InputOutcome::new(InputStatus::NotSubmitted, "none", Some(reason), false));
+
+    // Prefer the target captured at recording start. This is deliberately
+    // fail-closed: insert_text() verifies that the target is still unchanged,
+    // so a user-initiated app/editor switch never receives the old dictation.
+    let saved_target = app
+        .state::<AppState>()
+        .recording_input_target
+        .lock()
+        .map_err(|error| error.to_string())?
+        .take();
+    let target = match saved_target {
+        Some(target) => {
+            info!("[simulate_input] Using recording-start input target");
+            target
         }
+        None => match InputTarget::capture() {
+            Ok(target) => target,
+            Err(reason) => {
+                warn!("[simulate_input] NOT_SUBMITTED reason={reason}");
+                return Ok(InputOutcome::new(InputStatus::NotSubmitted, "none", Some(reason), false));
+            }
+        },
     };
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
@@ -1432,6 +1453,20 @@ async fn is_autostart_enabled() -> Result<bool, String> {
 #[tauri::command]
 async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), String> {
     let start_time = std::time::Instant::now();
+
+    #[cfg(windows)]
+    {
+        let captured = text_input::windows::InputTarget::capture().ok();
+        let state = app.state::<AppState>();
+        if let Ok(mut target) = state.recording_input_target.lock() {
+            *target = captured;
+            if target.is_some() {
+                info!("[InputTarget] Captured editor target at recording start");
+            } else {
+                warn!("[InputTarget] Could not capture editor target at recording start");
+            }
+        }
+    }
     info!("[TIMING] [Main] start_vad_recording 命令入口 - at: {}ms (from start: 0ms)", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
     update_recording_diagnostic(&app, "starting", Some(&scene_id), "Shortcut accepted; preparing VAD and microphone");
 
@@ -1716,6 +1751,10 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn cancel_recording(app: AppHandle) -> Result<(), String> {
     info!("[Capture] Cancelling VAD recording...");
+    #[cfg(windows)]
+    if let Ok(mut target) = app.state::<AppState>().recording_input_target.lock() {
+        *target = None;
+    }
     update_recording_diagnostic(&app, "cancelled", None, "Recording cancelled by user");
 
     let state = app.state::<AppState>();
@@ -2217,6 +2256,8 @@ fn main() {
                 scene_id: None,
                 message: "No recording attempt yet".to_string(),
             }),
+            #[cfg(windows)]
+            recording_input_target: Mutex::new(None),
         })
         .manage(app_services)
         .manage(performance_state)
