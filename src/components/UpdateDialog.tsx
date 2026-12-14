@@ -5,6 +5,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { flushSync } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   checkForUpdates,
   downloadAndInstallUpdate,
@@ -12,6 +13,7 @@ import {
 import type { DownloadProgress } from '../services/updater';
 import type { RemoteVersionInfo } from '../types/updater';
 import { createLogger } from '../services/log';
+import { CODEX_RELEASES_URL } from '../services/distribution';
 
 const log = createLogger('UpdateDialog');
 
@@ -346,8 +348,16 @@ export default function UpdateDialog({
 
         {/* Footer buttons */}
         <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex justify-center">
-          {/* Available state: Install Now only (user can close via X) */}
-          {dialogState === 'available' && (
+          {/* Fork builds detect updates but intentionally keep installation manual. */}
+          {dialogState === 'available' && CODEX_RELEASES_URL && (
+            <button
+              onClick={() => openUrl(CODEX_RELEASES_URL).catch(err => setError(String(err)))}
+              className="px-8 py-2.5 bg-gradient-to-r from-green-500 to-green-600 text-white text-sm font-medium rounded-lg hover:from-green-600 hover:to-green-700 transition-colors"
+            >
+              {t('update.openRelease')}
+            </button>
+          )}
+          {dialogState === 'available' && !CODEX_RELEASES_URL && (
             <button
               onClick={handleInstall}
               className="px-8 py-2.5 bg-gradient-to-r from-green-500 to-green-600 text-white text-sm font-medium rounded-lg hover:from-green-600 hover:to-green-700 transition-colors"
