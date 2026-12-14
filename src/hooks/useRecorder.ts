@@ -9,6 +9,7 @@ import {
   type AudioData,
 } from '../services/audio';
 import { createLogger } from '../services/log';
+import { invoke } from '../utils/tauri';
 import { playRecordingCue } from '../services/recordingCues';
 
 // 创建日志记录器
@@ -142,6 +143,10 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
         statusRef.current = 'recording';
         transitionRef.current = 'recording';
         setStatus('recording');
+        void invoke('record_workflow_timing', {
+          label: 'shortcut_to_recording_ready_ms',
+          durationMs: Math.round(performance.now() - startTime),
+        }).catch((error) => log.warn(`Failed to persist recording startup timing: ${error}`));
         log.debug('Recording started successfully');
         onRecordingStartedRef.current?.();
         return true;
@@ -178,6 +183,10 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
         statusRef.current = 'recording';
         transitionRef.current = 'recording';
         setStatus('recording');
+        void invoke('record_workflow_timing', {
+          label: 'shortcut_to_recording_ready_ms',
+          durationMs: Math.round(performance.now() - startTime),
+        }).catch((error) => log.warn(`Failed to persist recording startup timing: ${error}`));
         log.debug('Calling onRecordingStarted callback');
         onRecordingStartedRef.current?.();
         log.debug('Recording started successfully');
