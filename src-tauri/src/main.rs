@@ -99,6 +99,7 @@ struct RecordingDiagnostic {
     stage: String,
     scene_id: Option<String>,
     message: String,
+    timings: std::collections::BTreeMap<String, u64>,
 }
 
 fn update_recording_diagnostic(
@@ -109,12 +110,13 @@ fn update_recording_diagnostic(
 ) {
     if let Some(state) = app.try_state::<AppState>() {
         if let Ok(mut diagnostic) = state.last_recording_diagnostic.lock() {
-            *diagnostic = RecordingDiagnostic {
-                timestamp: chrono::Utc::now().to_rfc3339(),
-                stage: stage.to_string(),
-                scene_id: scene_id.map(str::to_string),
-                message: message.into(),
-            };
+            if stage == "starting" {
+                diagnostic.timings.clear();
+            }
+            diagnostic.timestamp = chrono::Utc::now().to_rfc3339();
+            diagnostic.stage = stage.to_string();
+            diagnostic.scene_id = scene_id.map(str::to_string);
+            diagnostic.message = message.into();
         }
     }
 }
@@ -127,6 +129,17 @@ fn get_recording_diagnostic(app: AppHandle) -> Result<RecordingDiagnostic, Strin
         .lock()
         .map(|value| value.clone())
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn record_workflow_timing(app: AppHandle, label: String, duration_ms: u64) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut diagnostic = state
+        .last_recording_diagnostic
+        .lock()
+        .map_err(|e| e.to_string())?;
+    diagnostic.timings.insert(label, duration_ms);
+    Ok(())
 }
 
 /// Shortcut trigger event payload with skip_llm flag
@@ -2266,6 +2279,7 @@ fn main() {
                 stage: "idle".to_string(),
                 scene_id: None,
                 message: "No recording attempt yet".to_string(),
+                timings: std::collections::BTreeMap::new(),
             }),
             #[cfg(windows)]
             recording_input_target: Mutex::new(None),
@@ -2336,6 +2350,7 @@ fn main() {
             set_streaming_mode,
             preinit_audio_capture,
             get_recording_diagnostic,
+            record_workflow_timing,
             // ESC cancel shortcut commands
             register_esc_cancel,
             unregister_esc_cancel,
