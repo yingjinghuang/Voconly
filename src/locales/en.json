@@ -92,6 +92,8 @@
       "outputScriptDesc": "Transcription results output in Simplified Chinese by default, switch to Traditional Chinese if needed",
       "outputScriptZhCN": "Simplified Chinese",
       "outputScriptZhTW": "Traditional Chinese",
+      "recordingSoundCues": "Recording sound cues",
+      "recordingSoundCuesDesc": "Play subtle cues when recording starts, stops, or fails to start",
       "recordingDiagnostic": "Last recording diagnostic",
       "recordingDiagnosticDesc": "Copy the latest recording start/stop state for direct troubleshooting.",
       "copyDiagnostic": "Copy diagnostic",
