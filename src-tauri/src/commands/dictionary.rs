@@ -16,8 +16,15 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+const MAX_DICTIONARY_SUGGESTIONS: usize = 100;
+const MAX_IGNORED_SUGGESTIONS: usize = 500;
+
 fn suggestion_key(word: &str, alias: &str) -> String {
     format!("{}\0{}", word.trim().to_lowercase(), alias.trim().to_lowercase())
+}
+
+fn ignored_word_key(word: &str) -> String {
+    format!("{}\0*", word.trim().to_lowercase())
 }
 
 fn persist_config(config: &crate::config::AppConfig) -> Result<(), String> {
@@ -173,11 +180,12 @@ pub fn learn_dictionary_correction(
     };
 
     let ignored_key = suggestion_key(&candidate.preferred, &candidate.alias);
+    let ignored_word = ignored_word_key(&candidate.preferred);
     if config
         .user_dictionary
         .ignored_suggestions
         .iter()
-        .any(|value| value == &ignored_key)
+        .any(|value| value == &ignored_key || value == &ignored_word)
     {
         return Ok(AdaptiveLearningResult {
             status: "ignored".to_string(),
@@ -249,6 +257,17 @@ pub fn learn_dictionary_correction(
             last_seen_at: now,
         });
     }
+
+    // Keep speculative learning bounded so long-running use cannot inflate the
+    // config indefinitely.
+    config
+        .user_dictionary
+        .suggestions
+        .sort_by(|a, b| b.last_seen_at.cmp(&a.last_seen_at));
+    config
+        .user_dictionary
+        .suggestions
+        .truncate(MAX_DICTIONARY_SUGGESTIONS);
 
     // Strong structural/technical normalization can be learned immediately.
     // Medium-confidence spelling fixes need repeated evidence; lower-confidence
@@ -360,7 +379,7 @@ pub fn ignore_dictionary_suggestion(
         .lock()
         .map_err(|e| format!("Failed to lock config: {}", e))?;
 
-    let mut ignored = Vec::new();
+    let mut ignored = vec![ignored_word_key(&word)];
     config.user_dictionary.suggestions.retain(|item| {
         if item.word.eq_ignore_ascii_case(&word) {
             for alias in &item.aliases {
@@ -371,7 +390,15 @@ pub fn ignore_dictionary_suggestion(
             true
         }
     });
-    config.user_dictionary.ignored_suggestions.extend(ignored);
+    for key in ignored {
+        if !config.user_dictionary.ignored_suggestions.contains(&key) {
+            config.user_dictionary.ignored_suggestions.push(key);
+        }
+    }
+    if config.user_dictionary.ignored_suggestions.len() > MAX_IGNORED_SUGGESTIONS {
+        let remove = config.user_dictionary.ignored_suggestions.len() - MAX_IGNORED_SUGGESTIONS;
+        config.user_dictionary.ignored_suggestions.drain(0..remove);
+    }
     persist_config(&config)?;
     Ok(config.user_dictionary.clone())
 }
