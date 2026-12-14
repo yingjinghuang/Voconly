@@ -44,6 +44,7 @@ import DeliveryRecoveryBanner from './components/DeliveryRecoveryBanner';
 import { checkAccessibilityPermission, requestAccessibilityPermission, resetInputMonitoringPermission } from './services/permissions';
 import type { RemoteVersionInfo } from './types/updater';
 import { eventManager } from './services/eventManager';
+import { CODEX_RELEASES_URL } from './services/distribution';
 
 // 创建日志记录器
 const log = createLogger('App');
@@ -381,9 +382,11 @@ function App() {
         // Delay 3 seconds to not block startup
         await new Promise(resolve => setTimeout(resolve, 3000));
 
-        // Check user's setting
+        // The maintained fork always performs a lightweight release-metadata
+        // check because installation remains manual and safe. Upstream builds
+        // continue to honor the user's automatic-check preference.
         const appConfig = await loadConfig();
-        if (!appConfig.checkUpdates) {
+        if (!CODEX_RELEASES_URL && !appConfig.checkUpdates) {
           return;
         }
 
