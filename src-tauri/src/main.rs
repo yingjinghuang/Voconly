@@ -2394,6 +2394,9 @@ fn main() {
             commands::dictionary::save_user_dictionary,
             commands::dictionary::add_dictionary_entry,
             commands::dictionary::remove_dictionary_entry,
+            commands::dictionary::learn_dictionary_correction,
+            commands::dictionary::accept_dictionary_suggestion,
+            commands::dictionary::ignore_dictionary_suggestion,
             // Updater commands
             updater::get_app_version,
             updater::get_update_state,
