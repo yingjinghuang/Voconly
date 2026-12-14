@@ -191,7 +191,7 @@ impl DictionaryMatcher {
         for entry in &self.entries {
             // 检查词条本身
             let score = self.calculate_score(&word_lower, &entry.word);
-            if score < self.threshold {
+            if score <= self.threshold {
                 match &best_match {
                     None => best_match = Some((entry.word.clone(), score)),
                     Some((_, best_score)) if score < *best_score => {
@@ -204,7 +204,7 @@ impl DictionaryMatcher {
             // 检查别名
             for alias in &entry.aliases {
                 let alias_score = self.calculate_score(&word_lower, alias);
-                if alias_score < self.threshold {
+                if alias_score <= self.threshold {
                     match &best_match {
                         None => best_match = Some((entry.word.clone(), alias_score)),
                         Some((_, best_score)) if alias_score < *best_score => {
@@ -248,8 +248,9 @@ impl DictionaryMatcher {
         while i < words.len() {
             let mut matched = false;
 
-            // 从长到短尝试 N-gram (3 → 2 → 1)
-            for n in (1..=3).rev() {
+            // 从长到短尝试 N-gram。4-token 支持 ASR 将 ChatGPT
+            // 识别成 "Chat G P T" 这类拆分形式。
+            for n in (1..=4).rev() {
                 if i + n > words.len() {
                     continue;
                 }
@@ -311,9 +312,8 @@ mod tests {
         assert_eq!(soundex("Robert"), "R163");
         assert_eq!(soundex("Rupert"), "R163");
         assert_eq!(soundex("Rubin"), "R150");
-        // 中文 Soundex 测试 - 中文不应该获得发音优惠
-        assert_eq!(soundex("你好"), "N000");
-        assert_eq!(soundex("你好呀"), "N000");
+        // Soundex is only used for pure ASCII alphabetic tokens.
+        // Non-Latin text is covered by calculate_score() tests instead.
     }
 
     #[test]
@@ -404,10 +404,10 @@ mod tests {
         }];
         let matcher = DictionaryMatcher::new(&entries, 0.13);
 
-        // 验证得分计算：使用字符数而非字节
-        // "你好今天天气很好" vs "你好": 距离=8, max_len=10 (字符), 得分=0.8
+        // 验证得分计算：使用字符数而非字节。
+        // "你好今天天气很好" 共 8 个字符，与 "你好" 的编辑距离为 6，
+        // 所以 normalized score = 6 / 8 = 0.75；中文不应用 Soundex 优惠。
         let score = matcher.calculate_score("你好今天天气很好", "你好");
-        // 期望：8/10 = 0.8 (不再应用 Soundex 优惠)
-        assert!((score - 0.8).abs() < 0.01);
+        assert!((score - 0.75).abs() < 0.01);
     }
 }

@@ -28,6 +28,7 @@ import {
 import { typeTextSafe, type InputOutcome } from './services/keyboard';
 import { showFloatPanel, hideFloatPanel } from './services/floatPanel';
 import { addHistoryRecord, loadHistory, clearHistory, deleteHistoryRecord } from './services/history';
+import { learnDictionaryCorrection } from './services/dictionary';
 import { checkModelExists } from './services/downloader';
 import { switchAsrModel } from './services/whisper';
 import { processTextForSceneWithProgress } from './services/llm';
@@ -1452,6 +1453,24 @@ function App() {
         wordCount,
         rawContent,
       });
+
+      // Adaptive vocabulary: only ask the conservative learner to inspect
+      // sessions where the LLM actually changed the ASR text. It rejects broad
+      // rewrites and only keeps a small spelling/casing/spacing correction.
+      if (rawContent && rawContent !== historyContent) {
+        void learnDictionaryCorrection(rawContent, historyContent)
+          .then((result) => {
+            if (result.status !== 'ignored') {
+              log.info(`[Dictionary] adaptive learning status=${result.status} word=${result.word || ''} alias=${result.alias || ''}`);
+              // Keep the dictionary page in sync with backend-persisted learning.
+              loadConfig()
+                .then((latest) => setConfig(latest))
+                .catch((error) => log.warn(`Failed to refresh config after dictionary learning: ${error}`));
+            }
+          })
+          .catch((error) => log.warn(`Adaptive dictionary learning failed: ${error}`));
+      }
+
       stepStart = recordTime('历史记录保存', stepStart);
       setHistory(prev => [newRecord, ...prev]);
       reportTextDelivery(deliveryResult);
@@ -1970,9 +1989,10 @@ function App() {
             {activeNav === 'dictionary' && config && (
               <SettingsDictionary
                 config={config}
-                onSave={async (newConfig) => {
+                onSave={(newConfig) => {
+                  // Dictionary commands persist and reconcile their own state in
+                  // AppServices. Do not write a second stale config copy here.
                   setConfig(newConfig);
-                  await saveConfig(newConfig);
                 }}
               />
             )}

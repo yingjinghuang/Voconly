@@ -5,7 +5,7 @@
 
 import { invoke } from '../utils/tauri';
 import { createLogger } from './log';
-import type { DictionaryEntry, UserDictionary } from '../types';
+import type { AdaptiveLearningResult, DictionaryEntry, UserDictionary } from '../types';
 
 const log = createLogger('Dictionary');
 
@@ -27,9 +27,9 @@ export async function getUserDictionary(): Promise<UserDictionary> {
 /**
  * 保存用户词典
  */
-export async function saveUserDictionary(dictionary: UserDictionary): Promise<void> {
+export async function saveUserDictionary(dictionary: UserDictionary): Promise<UserDictionary> {
   log.debug(`saveUserDictionary: entries=${dictionary.entries.length}`);
-  return invoke<void>('save_user_dictionary', { dictionary });
+  return invoke<UserDictionary>('save_user_dictionary', { dictionary });
 }
 
 /**
@@ -48,9 +48,31 @@ export async function removeDictionaryEntry(word: string): Promise<void> {
   return invoke<void>('remove_dictionary_entry', { word });
 }
 
+
+
+/**
+ * 从一次局部 raw ASR -> 最终文本纠正中学习个人词汇。
+ */
+export async function learnDictionaryCorrection(rawText: string, finalText: string): Promise<AdaptiveLearningResult> {
+  return invoke<AdaptiveLearningResult>('learn_dictionary_correction', { rawText, finalText });
+}
+
+/** 接受一个自动学习候选词。 */
+export async function acceptDictionarySuggestion(word: string): Promise<UserDictionary> {
+  return invoke<UserDictionary>('accept_dictionary_suggestion', { word });
+}
+
+/** 忽略一个自动学习候选词。 */
+export async function ignoreDictionarySuggestion(word: string): Promise<UserDictionary> {
+  return invoke<UserDictionary>('ignore_dictionary_suggestion', { word });
+}
+
 export default {
   getUserDictionary,
   saveUserDictionary,
   addDictionaryEntry,
   removeDictionaryEntry,
+  learnDictionaryCorrection,
+  acceptDictionarySuggestion,
+  ignoreDictionarySuggestion,
 };

@@ -614,12 +614,12 @@
   },
   "dictionary": {
     "title": "用户词典",
-    "subtitle": "添加专有名词，让 LLM 在处理时正确识别和使用",
+    "subtitle": "维护和自动学习人名、品牌、缩写与专业术语，让语音识别越来越懂你的常用词",
     "loading": "正在加载词典配置...",
     "loadError": "加载词典配置失败",
     "saveError": "保存词典配置失败",
     "enable": "启用用户词典",
-    "enableDesc": "在 LLM 处理时注入词典，确保专有名词被正确识别",
+    "enableDesc": "将个人词汇作为识别提示，并在必要时用于后处理纠正",
     "wordList": "词汇列表",
     "wordListDesc": "每行一个词；可用括号添加别名或读音，例如 Jano (亚诺)",
     "placeholder": "每行输入一个词汇，例如：\nClaude Code\nChatGPT\nJano (亚诺)\n\n括号内可写读音或常见误识别形式，例如：\nJano (亚诺, 雅诺)",
@@ -629,8 +629,15 @@
     "tip": "提示：词典使用模糊匹配算法，可以识别发音相似的词汇。例如添加 \"ChatGPT\" 后，识别结果中的 \"Chat G P T\" 或 \"chatgpt\" 都会被修正为 \"ChatGPT\"。",
     "comingSoon": "功能开发中",
     "active": "已启用",
-    "enabledToast": "词典已启用，LLM 将参考词典处理文本",
-    "disabledToast": "词典已禁用"
+    "enabledToast": "个人词典已启用，后续语音识别会参考这些词汇",
+    "disabledToast": "词典已禁用",
+    "autoLearn": "自动学习个人词汇",
+    "autoLearnDesc": "从局部、稳定的识别纠正中学习拼写和大小写；不会把整句润色加入词典",
+    "learningSummary": "自动学习 {{auto}} 个 · 手动添加 {{manual}} 个",
+    "suggestions": "建议添加",
+    "suggestionsDesc": "这些词出现过可信的局部纠正，但证据还不足以自动加入。",
+    "acceptSuggestion": "添加",
+    "ignoreSuggestion": "忽略"
   },
   "llmConfig": {
     "title": "LLM 配置",
