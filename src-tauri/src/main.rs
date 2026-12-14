@@ -2399,6 +2399,7 @@ fn main() {
             commands::dictionary::ignore_dictionary_suggestion,
             // Updater commands
             updater::get_app_version,
+            updater::get_build_info,
             updater::get_update_state,
             updater::reset_remind_count,
             updater::increment_remind_count,
