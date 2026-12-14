@@ -98,13 +98,18 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
         stage: string;
         sceneId?: string | null;
         message: string;
+        timings?: Record<string, number>;
       }>('get_recording_diagnostic');
+      const timingLines = Object.entries(diagnostic.timings ?? {})
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([label, duration]) => `timing.${label}: ${duration}ms`);
       const text = [
         `Voconly recording diagnostic`,
         `timestamp: ${diagnostic.timestamp}`,
         `stage: ${diagnostic.stage}`,
         `scene: ${diagnostic.sceneId || '-'}`,
         `message: ${diagnostic.message}`,
+        ...timingLines,
       ].join('\n');
       await navigator.clipboard.writeText(text);
       setDiagnosticCopied(true);
