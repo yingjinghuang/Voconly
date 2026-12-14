@@ -1298,6 +1298,7 @@ mod api_asr_tests {
             }],
             threshold: 0.13,
             raw_text: None,
+            ..UserDictionary::default()
         };
 
         let prompt = build_gpt_transcribe_prompt(
@@ -1310,6 +1311,21 @@ mod api_asr_tests {
         assert!(prompt.contains("Jano may be pronounced like 亚诺 / 雅诺"));
         assert!(prompt.contains("Previous finalized transcript context"));
         assert!(prompt.contains("StreetTime"));
+    }
+
+    #[test]
+    fn gpt_prompt_contains_plain_personal_term_without_alias() {
+        let dictionary = UserDictionary {
+            enabled: true,
+            entries: vec![DictionaryEntry {
+                word: "Hofer".to_string(),
+                aliases: Vec::new(),
+            }],
+            ..UserDictionary::default()
+        };
+
+        let prompt = build_gpt_transcribe_prompt(&dictionary, None, false);
+        assert!(prompt.contains("use the spelling Hofer"));
     }
 
     #[test]
