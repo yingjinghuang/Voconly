@@ -227,7 +227,7 @@ pub fn start_correction_watch(app: AppHandle, target: InputTarget, inserted: Str
     thread::spawn(move || {
         // Give the target a moment to materialize the submitted text before
         // capturing our baseline.
-        thread::sleep(Duration::from_millis(140));
+        thread::sleep(Duration::from_millis(100));
         if generation != CORRECTION_WATCH_GENERATION.load(Ordering::SeqCst)
             || !target.unchanged()
         {
@@ -255,14 +255,33 @@ pub fn start_correction_watch(app: AppHandle, target: InputTarget, inserted: Str
             None
         };
 
-        let baseline = match read_target_text(target, automation.as_ref()) {
-            Some(value) if unique_inserted_range(&value, &inserted).is_some() => value,
-            _ => {
+        // Rich/web editors can materialize a synthetic paste slightly after the
+        // submission call returns. Retry the baseline briefly, but only while
+        // the exact original target remains focused.
+        let baseline_started = Instant::now();
+        let baseline = loop {
+            if generation != CORRECTION_WATCH_GENERATION.load(Ordering::SeqCst)
+                || !target.unchanged()
+            {
                 if com_initialized {
                     unsafe { CoUninitialize() };
                 }
                 return;
             }
+
+            if let Some(value) = read_target_text(target, automation.as_ref()) {
+                if unique_inserted_range(&value, &inserted).is_some() {
+                    break value;
+                }
+            }
+
+            if baseline_started.elapsed() >= Duration::from_secs(1) {
+                if com_initialized {
+                    unsafe { CoUninitialize() };
+                }
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
         };
 
         let started = Instant::now();
@@ -273,6 +292,11 @@ pub fn start_correction_watch(app: AppHandle, target: InputTarget, inserted: Str
             && target.unchanged()
         {
             thread::sleep(CORRECTION_POLL);
+            if generation != CORRECTION_WATCH_GENERATION.load(Ordering::SeqCst)
+                || !target.unchanged()
+            {
+                break;
+            }
             let Some(current) = read_target_text(target, automation.as_ref()) else {
                 break;
             };
