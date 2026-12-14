@@ -507,6 +507,11 @@ async fn simulate_input(app: AppHandle, text: String) -> Result<text_input::Inpu
         let outcome = text_input::windows::insert_text(&text, target, is_terminal_window());
         info!("[simulate_input] END status={:?} method={} reason={:?} clipboard_available={} elapsed_ms={}",
             outcome.status, outcome.method, outcome.reason, outcome.clipboard_available, start.elapsed().as_millis());
+
+        if matches!(outcome.status, InputStatus::Confirmed | InputStatus::Submitted) {
+            text_input::windows::start_correction_watch(app.clone(), target, text.clone());
+        }
+
         Ok(outcome)
     }).await.map_err(|error| error.to_string())?
 }
@@ -1456,6 +1461,9 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
 
     #[cfg(windows)]
     {
+        // A new dictation ends any short correction-observation window from
+        // the previous delivery.
+        text_input::windows::cancel_correction_watch();
         let captured = text_input::windows::InputTarget::capture().ok();
         let state = app.state::<AppState>();
         if let Ok(mut target) = state.recording_input_target.lock() {
@@ -1752,8 +1760,11 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
 async fn cancel_recording(app: AppHandle) -> Result<(), String> {
     info!("[Capture] Cancelling VAD recording...");
     #[cfg(windows)]
-    if let Ok(mut target) = app.state::<AppState>().recording_input_target.lock() {
-        *target = None;
+    {
+        text_input::windows::cancel_correction_watch();
+        if let Ok(mut target) = app.state::<AppState>().recording_input_target.lock() {
+            *target = None;
+        }
     }
     update_recording_diagnostic(&app, "cancelled", None, "Recording cancelled by user");
 
