@@ -634,7 +634,13 @@
     "suggestions": "Suggested terms",
     "suggestionsDesc": "These terms have a credible local correction but not enough evidence for automatic promotion yet.",
     "acceptSuggestion": "Add",
-    "ignoreSuggestion": "Ignore"
+    "ignoreSuggestion": "Ignore",
+    "entryDetails": "Vocabulary sources",
+    "entryDetailsDesc": "See which terms were added manually or learned automatically, with learning evidence.",
+    "sourceAuto": "Auto-learned",
+    "sourceManual": "Manual",
+    "aliases": "Recognized as",
+    "learnedCount": "{{count}} corrections"
   },
   "llmConfig": {
     "title": "LLM Configuration",
