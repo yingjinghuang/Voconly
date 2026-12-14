@@ -43,8 +43,7 @@
     "today": "Today",
     "totalRecords": "Total entries",
     "totalWords": "Total words",
-    "voiceTime": "Voice time",
-    "cloudOnlyNote": "Personal edition uses Cloud ASR only. Local ASR, GGUF, Vulkan and model downloads are removed. Silero VAD is retained only for live recording segmentation."
+    "voiceTime": "Voice time"
   },
   "settings": {
     "title": "Settings",

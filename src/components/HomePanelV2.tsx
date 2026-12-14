@@ -205,9 +205,6 @@ export default function HomePanelV2({
         ))}
       </section>
 
-      <div className="rounded-2xl bg-gray-900 px-5 py-4 text-sm text-gray-200">
-        {t('personalHome.cloudOnlyNote')}
-      </div>
     </div>
   );
 }
