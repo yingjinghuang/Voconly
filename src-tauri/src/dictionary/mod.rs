@@ -3,6 +3,8 @@
 
 mod config;
 mod matcher;
+mod learning;
 
-pub use config::{DictionaryEntry, UserDictionary};
+pub use config::{DictionaryEntry, DictionaryLearningMetadata, DictionarySuggestion, UserDictionary};
+pub use learning::{detect_correction, CorrectionCandidate};
 pub use matcher::DictionaryMatcher;
