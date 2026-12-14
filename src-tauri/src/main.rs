@@ -1465,7 +1465,7 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
             } else {
                 warn!("[InputTarget] Could not capture editor target at recording start");
             }
-        }
+        };
     }
     info!("[TIMING] [Main] start_vad_recording 命令入口 - at: {}ms (from start: 0ms)", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
     update_recording_diagnostic(&app, "starting", Some(&scene_id), "Shortcut accepted; preparing VAD and microphone");
