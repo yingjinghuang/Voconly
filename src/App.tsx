@@ -2202,8 +2202,6 @@ function App() {
       {deliveryRecovery && (
         <DeliveryRecoveryBanner
           text={deliveryRecovery.text}
-          canRetry={false}
-          onRetry={() => {}}
           onCopy={() => { void copyDeliveryRecovery(); }}
           onDismiss={() => setDeliveryRecovery(null)}
         />
