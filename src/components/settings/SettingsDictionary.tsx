@@ -1,9 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { saveUserDictionary } from '../../services/dictionary';
+import {
+  acceptDictionarySuggestion,
+  ignoreDictionarySuggestion,
+  saveUserDictionary,
+} from '../../services/dictionary';
 import { createLogger } from '../../services/log';
 import { useToast } from '../ui/Toast';
-import type { AppConfig, UserDictionary } from '../../types';
+import type { AppConfig, DictionaryLearningMetadata, UserDictionary } from '../../types';
 
 // 创建日志记录器
 const log = createLogger('SettingsDictionary');
@@ -26,6 +30,8 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
   // 从 config.userDictionary 读取初始值
   const dictionary = config.userDictionary;
   const [enabled, setEnabled] = useState(dictionary?.enabled ?? false);
+  const [autoLearn, setAutoLearn] = useState(dictionary?.autoLearn ?? true);
+  const [suggestions, setSuggestions] = useState(dictionary?.suggestions ?? []);
   const [wordsText, setWordsText] = useState(() => {
     if (!dictionary?.entries) return '';
     const lines = dictionary.entries.map(e => {
@@ -53,6 +59,8 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
       });
       setWordsText(lines.join('\n'));
       setEnabled(dict.enabled);
+      setAutoLearn(dict.autoLearn ?? true);
+      setSuggestions(dict.suggestions ?? []);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // 空依赖数组，只在组件挂载时执行一次
@@ -111,7 +119,11 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
       .join('\n');
 
   // 保存词典配置
-  const saveDictionary = useCallback(async (newEnabled: boolean, newWordsText: string) => {
+  const saveDictionary = useCallback(async (
+    newEnabled: boolean,
+    newWordsText: string,
+    newAutoLearn: boolean = autoLearn,
+  ) => {
     try {
       const entries = parseWordsText(newWordsText);
 
@@ -141,11 +153,28 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
         });
       }
 
+      const existingMetadata = dictionary?.learningMetadata ?? {};
+      const learningMetadata: Record<string, DictionaryLearningMetadata> = {};
+      for (const entry of deduped) {
+        const key = entry.word.toLowerCase();
+        learningMetadata[key] = existingMetadata[key] ?? {
+          source: 'manual',
+          confidence: 1,
+          seenCount: 1,
+          correctionCount: 0,
+          lastSeenAt: Date.now(),
+        };
+      }
+
       const newDictionary: UserDictionary = {
         enabled: newEnabled,
         entries: deduped,
         threshold: DEFAULT_THRESHOLD,
         rawText: dedupedText,
+        autoLearn: newAutoLearn,
+        learningMetadata,
+        suggestions,
+        ignoredSuggestions: dictionary?.ignoredSuggestions ?? [],
       };
 
       // 同时保存到后端（独立存储）和 config
@@ -158,7 +187,7 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
       log.error(`Failed to save dictionary: ${err}`);
       setError(t('dictionary.saveError'));
     }
-  }, [config, onSave, t, showToast]);
+  }, [config, onSave, t, showToast, autoLearn, dictionary, suggestions]);
 
   // 编辑后更新本地状态并保存（带防抖）
   const handleWordsChange = (value: string) => {
@@ -193,12 +222,50 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
   const handleToggleEnabled = async () => {
     const newEnabled = !enabled;
     setEnabled(newEnabled);
-    await saveDictionary(newEnabled, wordsText);
+    await saveDictionary(newEnabled, wordsText, autoLearn);
     showToast({
       type: 'success',
       title: newEnabled ? t('dictionary.enabledToast') : t('dictionary.disabledToast'),
     });
   };
+
+  const handleToggleAutoLearn = async () => {
+    const next = !autoLearn;
+    setAutoLearn(next);
+    await saveDictionary(enabled, wordsText, next);
+  };
+
+  const applyReturnedDictionary = (nextDictionary: UserDictionary) => {
+    setSuggestions(nextDictionary.suggestions ?? []);
+    setAutoLearn(nextDictionary.autoLearn ?? true);
+    const nextText = formatEntriesText(nextDictionary.entries ?? []);
+    setWordsText(nextText);
+    onSave({ ...config, userDictionary: nextDictionary });
+  };
+
+  const handleAcceptSuggestion = async (word: string) => {
+    try {
+      const next = await acceptDictionarySuggestion(word);
+      applyReturnedDictionary(next);
+    } catch (err) {
+      log.error(`Failed to accept suggestion: ${err}`);
+      setError(t('dictionary.saveError'));
+    }
+  };
+
+  const handleIgnoreSuggestion = async (word: string) => {
+    try {
+      const next = await ignoreDictionarySuggestion(word);
+      applyReturnedDictionary(next);
+    } catch (err) {
+      log.error(`Failed to ignore suggestion: ${err}`);
+      setError(t('dictionary.saveError'));
+    }
+  };
+
+  const metadataValues = Object.values(dictionary?.learningMetadata ?? {});
+  const autoLearnedCount = metadataValues.filter(item => item.source === 'auto').length;
+  const manualCount = Math.max(0, (dictionary?.entries?.length ?? 0) - autoLearnedCount);
 
   return (
     <div>
@@ -252,6 +319,75 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
             />
           </button>
         </div>
+
+        {/* Adaptive learning */}
+        <div className={`p-3 rounded-xl border border-gray-100 transition-all duration-200 ${
+          autoLearn ? 'bg-gray-100' : 'bg-white hover:bg-gray-50'
+        }`}>
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center">
+              <div className="w-8 h-8 bg-gray-100 rounded-lg flex items-center justify-center mr-3">
+                <svg className={`w-4 h-4 ${autoLearn ? 'text-gray-900' : 'text-gray-500'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v3m6.364-.364-2.122 2.122M21 12h-3M18.364 18.364l-2.122-2.122M12 21v-3M5.636 18.364l2.122-2.122M3 12h3M5.636 5.636l2.122 2.122M9 12a3 3 0 106 0 3 3 0 00-6 0z" />
+                </svg>
+              </div>
+              <div>
+                <p className="font-semibold text-sm text-gray-900">{t('dictionary.autoLearn')}</p>
+                <p className="text-xs text-gray-500">{t('dictionary.autoLearnDesc')}</p>
+              </div>
+            </div>
+            <button
+              onClick={handleToggleAutoLearn}
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-gray-700 focus:ring-offset-2 ${
+                autoLearn ? 'bg-gray-700' : 'bg-gray-200'
+              } cursor-pointer`}
+            >
+              <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                autoLearn ? 'translate-x-6' : 'translate-x-1'
+              }`} />
+            </button>
+          </div>
+          <div className="mt-3 text-xs text-gray-500">
+            {t('dictionary.learningSummary', { auto: autoLearnedCount, manual: manualCount })}
+          </div>
+        </div>
+
+        {suggestions.length > 0 && (
+          <div className="p-3 rounded-xl border border-amber-200 bg-amber-50/60">
+            <div className="mb-3">
+              <p className="font-semibold text-sm text-gray-900">{t('dictionary.suggestions')}</p>
+              <p className="text-xs text-gray-500 mt-1">{t('dictionary.suggestionsDesc')}</p>
+            </div>
+            <div className="space-y-2">
+              {suggestions.map((item) => (
+                <div key={item.word} className="flex items-center justify-between gap-3 rounded-lg bg-white border border-amber-100 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-gray-900 truncate">{item.word}</div>
+                    <div className="text-xs text-gray-500 truncate">
+                      {item.aliases.join(' / ')} · {Math.round(item.confidence * 100)}%
+                    </div>
+                  </div>
+                  <div className="flex gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleIgnoreSuggestion(item.word)}
+                      className="px-2.5 py-1.5 text-xs font-medium text-gray-500 hover:text-gray-900"
+                    >
+                      {t('dictionary.ignoreSuggestion')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAcceptSuggestion(item.word)}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-white bg-gray-900 rounded-lg hover:bg-gray-800"
+                    >
+                      {t('dictionary.acceptSuggestion')}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Words textarea */}
         <div className="p-3 rounded-xl border border-gray-100 bg-white hover:bg-gray-50 transition-all duration-200">
