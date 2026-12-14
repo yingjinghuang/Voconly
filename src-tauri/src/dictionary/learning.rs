@@ -74,6 +74,20 @@ fn similarity(a: &str, b: &str) -> f32 {
     1.0 - distance as f32 / max_len as f32
 }
 
+fn has_technical_identity(value: &str) -> bool {
+    if value.chars().any(|ch| ch.is_ascii_digit() || matches!(ch, '-' | '_' | '.')) {
+        return true;
+    }
+
+    let letters: Vec<char> = value.chars().filter(|ch| ch.is_ascii_alphabetic()).collect();
+    if letters.len() >= 2 && letters.iter().all(|ch| ch.is_ascii_uppercase()) {
+        return true;
+    }
+
+    // CamelCase / mixed-case identity such as ChatGPT, GeoAI, DINOv3.
+    letters.iter().skip(1).any(|ch| ch.is_ascii_uppercase())
+}
+
 /// Detect one localized spelling/casing/spacing correction.
 ///
 /// This is deliberately conservative: it learns Latin-script terms only and
@@ -125,13 +139,17 @@ pub fn detect_correction(raw: &str, final_text: &str) -> Option<CorrectionCandid
         return None;
     }
 
+    let token_shape_changed = raw_changed.len() != final_changed.len();
+    let technical_identity = has_technical_identity(&preferred) || has_technical_identity(&alias);
+
     // Personal vocabulary should look like a name/brand/technical token rather
-    // than an ordinary grammatical rewrite such as model -> models.
-    let looks_personal = preferred.chars().any(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit())
-        || alias.chars().any(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit())
-        || preferred.chars().any(|ch| matches!(ch, '-' | '_' | '.'))
-        || alias.chars().any(|ch| matches!(ch, '-' | '_' | '.'))
-        || raw_changed.len() != final_changed.len();
+    // than an ordinary grammatical rewrite such as model -> models. Title-case
+    // spelling fixes (Hoffer -> Hofer) remain candidates, but simple sentence
+    // capitalization (Hello -> hello) is rejected below.
+    let looks_personal = technical_identity
+        || token_shape_changed
+        || preferred.chars().next().is_some_and(|ch| ch.is_ascii_uppercase())
+        || alias.chars().next().is_some_and(|ch| ch.is_ascii_uppercase());
     if !looks_personal {
         return None;
     }
@@ -147,8 +165,14 @@ pub fn detect_correction(raw: &str, final_text: &str) -> Option<CorrectionCandid
         return None;
     }
 
-    // Case/spacing/punctuation normalization is especially trustworthy.
+    // Case/spacing normalization is trustworthy only when the token itself
+    // carries technical identity or when token boundaries changed. Otherwise
+    // sentence capitalization would pollute the dictionary.
     let structural_only = compact_alias == compact_preferred;
+    if structural_only && !technical_identity && !token_shape_changed {
+        return None;
+    }
+
     let confidence = if structural_only {
         0.98
     } else {
@@ -211,5 +235,25 @@ mod tests {
             "The models works well",
         )
         .is_none());
+    }
+
+    #[test]
+    fn ignores_sentence_capitalization_only() {
+        assert!(detect_correction(
+            "Hello world from Vienna",
+            "hello world from Vienna",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn keeps_technical_case_normalization() {
+        let c = detect_correction(
+            "We use chatGPT every day",
+            "We use ChatGPT every day",
+        )
+        .unwrap();
+        assert_eq!(c.preferred, "ChatGPT");
+        assert!(c.confidence >= 0.97);
     }
 }
