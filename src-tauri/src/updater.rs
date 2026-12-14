@@ -157,6 +157,39 @@ pub fn get_app_version() -> String {
     get_current_version()
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildInfo {
+    pub version: String,
+    pub channel: String,
+    pub commit: String,
+}
+
+/// Return enough build identity to distinguish a public release from a CI/dev
+/// installer. GitHub Actions exposes GITHUB_SHA at compile time; local builds
+/// intentionally fall back to "local".
+#[tauri::command]
+pub fn get_build_info() -> BuildInfo {
+    let commit = option_env!("GITHUB_SHA")
+        .map(|value| value.chars().take(7).collect::<String>())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "local".to_string());
+
+    let channel = if option_env!("CODEX_RELEASE_BUILD") == Some("true") {
+        "release"
+    } else if option_env!("GITHUB_SHA").is_some() {
+        "ci"
+    } else {
+        "dev"
+    };
+
+    BuildInfo {
+        version: get_current_version(),
+        channel: channel.to_string(),
+        commit,
+    }
+}
+
 /// 获取更新状态（Tauri Command）
 #[tauri::command]
 pub fn get_update_state() -> Result<UpdateState, String> {
