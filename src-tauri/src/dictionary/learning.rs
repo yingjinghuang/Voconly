@@ -125,6 +125,17 @@ pub fn detect_correction(raw: &str, final_text: &str) -> Option<CorrectionCandid
         return None;
     }
 
+    // Personal vocabulary should look like a name/brand/technical token rather
+    // than an ordinary grammatical rewrite such as model -> models.
+    let looks_personal = preferred.chars().any(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit())
+        || alias.chars().any(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit())
+        || preferred.chars().any(|ch| matches!(ch, '-' | '_' | '.'))
+        || alias.chars().any(|ch| matches!(ch, '-' | '_' | '.'))
+        || raw_changed.len() != final_changed.len();
+    if !looks_personal {
+        return None;
+    }
+
     let compact_alias = compact(&alias);
     let compact_preferred = compact(&preferred);
     if compact_alias.len() < 3 || compact_preferred.len() < 3 {
@@ -191,5 +202,14 @@ mod tests {
     #[test]
     fn ignores_punctuation_only_change() {
         assert!(detect_correction("Hello world", "Hello, world").is_none());
+    }
+
+    #[test]
+    fn ignores_common_word_inflection() {
+        assert!(detect_correction(
+            "The model works well",
+            "The models works well",
+        )
+        .is_none());
     }
 }
