@@ -1608,10 +1608,9 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
         if let Ok(mut is_recording_guard) = state.is_recording.lock() {
             *is_recording_guard = false;
         }
-        #[cfg(windows)]
-        if let Ok(mut target) = state.recording_input_target.lock() {
-            *target = None;
-        }
+        // Keep the shortcut-time input target across the frontend's bounded
+        // automatic start retries. The next user-initiated recording prepares a
+        // fresh target, and cancel/delivery still clear it explicitly.
         return Err(error);
     }
 
