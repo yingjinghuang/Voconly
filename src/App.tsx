@@ -1067,6 +1067,42 @@ function App() {
     };
   }, [clearAsrApiIssue, recordAsrApiIssue]);
 
+  // Learn from a short manual correction made immediately after Voconly
+  // inserts text into an external Windows editor. The backend only emits
+  // corrections scoped to the exact inserted range; no global keystrokes are
+  // observed here.
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let mounted = true;
+
+    listen<{ before: string; after: string }>('post-insertion-correction', (event) => {
+      const { before, after } = event.payload;
+      if (!before || !after || before === after) return;
+
+      void learnDictionaryCorrection(before, after)
+        .then((result) => {
+          if (!mounted || result.status === 'ignored') return;
+          log.info(
+            `[Dictionary] post-insertion learning status=${result.status} word=${result.word || ''} alias=${result.alias || ''}`,
+          );
+          return loadConfig().then((latest) => {
+            if (mounted) setConfig(latest);
+          });
+        })
+        .catch((error) => log.warn(`Post-insertion dictionary learning failed: ${error}`));
+    })
+      .then((dispose) => {
+        if (mounted) unlisten = dispose;
+        else dispose();
+      })
+      .catch((error) => log.warn(`Failed to listen for post-insertion corrections: ${error}`));
+
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, []);
+
   // Show/hide float panel (using global float window)
   const showFloatPanelStatus = useCallback(async (
     status: FloatPanelState['status'],
