@@ -204,12 +204,20 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
         ignoredSuggestions: latestDictionary?.ignoredSuggestions ?? dictionary?.ignoredSuggestions ?? [],
       };
 
-      // 同时保存到后端（独立存储）和 config
-      await saveUserDictionary(newDictionary);
+      // Backend is the single source of truth for dictionary reconciliation
+      // (for example: remembering that an auto-learned term was manually deleted).
+      const savedDictionary = await saveUserDictionary(newDictionary);
 
-      // 更新 config
-      const newConfig = { ...config, userDictionary: newDictionary };
-      setSuggestions(newDictionary.suggestions ?? []);
+      const savedText = formatEntriesText(savedDictionary.entries ?? []);
+      if (savedText !== dedupedText) {
+        setWordsText(savedText);
+      }
+      setSuggestions(savedDictionary.suggestions ?? []);
+      setAutoLearn(savedDictionary.autoLearn ?? true);
+
+      // Update frontend state only. The backend command already persisted the
+      // canonical dictionary and updated in-memory AppServices.
+      const newConfig = { ...config, userDictionary: savedDictionary };
       onSave(newConfig);
     } catch (err) {
       log.error(`Failed to save dictionary: ${err}`);
