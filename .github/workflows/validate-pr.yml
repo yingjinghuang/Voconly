@@ -11,6 +11,7 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - ".github/workflows/validate-pr.yml"
+      - "docs/v0.6.2-plan.md"
 
 permissions:
   contents: read
