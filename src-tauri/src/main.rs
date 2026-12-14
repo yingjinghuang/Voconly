@@ -526,7 +526,10 @@ async fn simulate_input(app: AppHandle, text: String) -> Result<text_input::Inpu
             // observation boundary: when auto-learning is disabled, do not
             // start UI Automation correction monitoring at all.
             let auto_learn_enabled = load_config()
-                .map(|result| result.config.user_dictionary.auto_learn)
+                .map(|result| {
+                    result.config.user_dictionary.enabled
+                        && result.config.user_dictionary.auto_learn
+                })
                 .unwrap_or(false);
             if auto_learn_enabled {
                 text_input::windows::start_correction_watch(app.clone(), target, text.clone());
