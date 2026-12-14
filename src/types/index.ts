@@ -366,6 +366,29 @@ export interface DictionaryEntry {
   aliases?: string[];
 }
 
+export interface DictionaryLearningMetadata {
+  source: 'manual' | 'auto' | string;
+  confidence: number;
+  seenCount: number;
+  correctionCount: number;
+  lastSeenAt: number;
+}
+
+export interface DictionarySuggestion {
+  word: string;
+  aliases: string[];
+  confidence: number;
+  correctionCount: number;
+  lastSeenAt: number;
+}
+
+export interface AdaptiveLearningResult {
+  status: 'ignored' | 'suggested' | 'learned' | 'updated';
+  word?: string;
+  alias?: string;
+  confidence?: number;
+}
+
 /// 用户词典配置
 export interface UserDictionary {
   enabled: boolean;
@@ -373,6 +396,14 @@ export interface UserDictionary {
   threshold: number;
   /** 原始输入文本（用于展示，保留用户格式） */
   rawText?: string;
+  /** 自动学习局部、稳定的 ASR -> 最终文本纠正 */
+  autoLearn?: boolean;
+  /** 以小写词条为 key 的学习元数据 */
+  learningMetadata?: Record<string, DictionaryLearningMetadata>;
+  /** 尚未达到自动加入阈值的候选词 */
+  suggestions?: DictionarySuggestion[];
+  /** 用户明确忽略过的候选 */
+  ignoredSuggestions?: string[];
 }
 
 // ============== 已加载模型信息 ==============
