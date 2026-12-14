@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   acceptDictionarySuggestion,
+  getUserDictionary,
   ignoreDictionarySuggestion,
   saveUserDictionary,
 } from '../../services/dictionary';
@@ -46,24 +47,26 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
 
   // 防抖保存定时器
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const editingRef = useRef(false);
+  const editBaseKeysRef = useRef<Set<string> | null>(null);
 
-  // 初始化时从 config.userDictionary 读取（仅一次）
+  // Keep the page synchronized with vocabulary learned in the background.
+  // Do not overwrite text while the user is actively editing it.
   useEffect(() => {
     const dict = config.userDictionary;
-    if (dict && dict.entries && dict.entries.length > 0) {
-      const lines = dict.entries.map(e => {
-        if (e.aliases && e.aliases.length > 0) {
-          return `${e.word} (${e.aliases.join(', ')})`;
-        }
-        return e.word;
-      });
-      setWordsText(lines.join('\n'));
-      setEnabled(dict.enabled);
-      setAutoLearn(dict.autoLearn ?? true);
-      setSuggestions(dict.suggestions ?? []);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // 空依赖数组，只在组件挂载时执行一次
+    if (!dict || editingRef.current) return;
+
+    const lines = (dict.entries ?? []).map(e => {
+      if (e.aliases && e.aliases.length > 0) {
+        return `${e.word} (${e.aliases.join(', ')})`;
+      }
+      return e.word;
+    });
+    setWordsText(lines.join('\n'));
+    setEnabled(dict.enabled);
+    setAutoLearn(dict.autoLearn ?? true);
+    setSuggestions(dict.suggestions ?? []);
+  }, [config.userDictionary]);
 
   // Parse one entry per line. Aliases/pronunciations can be written as:
   // Jano (亚诺, ya-no)
@@ -142,18 +145,42 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
       }
 
       const removedCount = entries.length - deduped.length;
+
+      // Preserve entries that were learned in the backend while the user was
+      // editing this page. Entries that existed when editing began and were
+      // removed from the textarea are still treated as intentional deletions.
+      let latestDictionary: UserDictionary | undefined;
+      try {
+        latestDictionary = await getUserDictionary();
+      } catch (err) {
+        log.warn(`Failed to refresh latest dictionary before save: ${err}`);
+        latestDictionary = dictionary;
+      }
+
+      const baseKeys = editBaseKeysRef.current;
+      for (const entry of latestDictionary?.entries ?? []) {
+        const key = entry.word.toLowerCase();
+        const learnedDuringEdit = baseKeys ? !baseKeys.has(key) : true;
+        if (learnedDuringEdit && !seen.has(key)) {
+          seen.add(key);
+          deduped.push(entry);
+        }
+      }
+
       const dedupedText = formatEntriesText(deduped);
 
-      // 更新显示文本为去重后的版本，避免重复触发
-      if (removedCount > 0) {
+      // 更新显示文本为去重/合并后的版本，避免重复触发
+      if (removedCount > 0 || dedupedText !== newWordsText.trim()) {
         setWordsText(dedupedText);
+      }
+      if (removedCount > 0) {
         showToast({
           type: 'info',
           title: t('dictionary.dedupToast', { count: removedCount }),
         });
       }
 
-      const existingMetadata = dictionary?.learningMetadata ?? {};
+      const existingMetadata = latestDictionary?.learningMetadata ?? dictionary?.learningMetadata ?? {};
       const learningMetadata: Record<string, DictionaryLearningMetadata> = {};
       for (const entry of deduped) {
         const key = entry.word.toLowerCase();
@@ -173,8 +200,8 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
         rawText: dedupedText,
         autoLearn: newAutoLearn,
         learningMetadata,
-        suggestions,
-        ignoredSuggestions: dictionary?.ignoredSuggestions ?? [],
+        suggestions: latestDictionary?.suggestions ?? suggestions,
+        ignoredSuggestions: latestDictionary?.ignoredSuggestions ?? dictionary?.ignoredSuggestions ?? [],
       };
 
       // 同时保存到后端（独立存储）和 config
@@ -182,6 +209,7 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
 
       // 更新 config
       const newConfig = { ...config, userDictionary: newDictionary };
+      setSuggestions(newDictionary.suggestions ?? []);
       onSave(newConfig);
     } catch (err) {
       log.error(`Failed to save dictionary: ${err}`);
@@ -191,6 +219,15 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
 
   // 编辑后更新本地状态并保存（带防抖）
   const handleWordsChange = (value: string) => {
+    // Snapshot entries that existed when this edit began. Backend-learned words
+    // appearing afterward will be merged during save instead of being lost.
+    if (!editingRef.current) {
+      editingRef.current = true;
+      editBaseKeysRef.current = new Set(
+        (dictionary?.entries ?? []).map(entry => entry.word.toLowerCase())
+      );
+    }
+
     // 立即更新本地状态，让用户看到输入
     setWordsText(value);
 
@@ -205,7 +242,10 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
 
     // 设置新的防抖定时器
     debounceTimerRef.current = setTimeout(() => {
-      saveDictionary(enabled, value);
+      void saveDictionary(enabled, value).finally(() => {
+        editingRef.current = false;
+        editBaseKeysRef.current = null;
+      });
     }, DEBOUNCE_DELAY);
   };
 
@@ -236,6 +276,8 @@ export default function SettingsDictionary({ config, onSave }: SettingsDictionar
   };
 
   const applyReturnedDictionary = (nextDictionary: UserDictionary) => {
+    editingRef.current = false;
+    editBaseKeysRef.current = null;
     setSuggestions(nextDictionary.suggestions ?? []);
     setAutoLearn(nextDictionary.autoLearn ?? true);
     const nextText = formatEntriesText(nextDictionary.entries ?? []);
