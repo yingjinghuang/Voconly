@@ -250,9 +250,11 @@ pub fn learn_dictionary_correction(
         });
     }
 
-    // Structural normalization (Geo AI -> GeoAI, Dino V3 -> DINOv3) is safe
-    // enough to learn immediately. Other spelling changes need two observations.
-    let should_promote = candidate.confidence >= 0.97 || correction_count >= 2;
+    // Strong structural/technical normalization can be learned immediately.
+    // Medium-confidence spelling fixes need repeated evidence; lower-confidence
+    // title-case fixes such as Hoffer -> Hofer need three observations.
+    let required_count = if candidate.confidence >= 0.90 { 2 } else { 3 };
+    let should_promote = candidate.confidence >= 0.97 || correction_count >= required_count;
     if should_promote {
         config
             .user_dictionary
