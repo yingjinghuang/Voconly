@@ -39,7 +39,7 @@ const ACTIVITY_COLORS = [
   'bg-blue-200',
   'bg-blue-400',
   'bg-blue-600',
-'];
+];
 
 function MetricCard({ label, value, unit, hint }: {
   label: string;
@@ -278,7 +278,7 @@ export default function HomePanelV2({
         </div>
       )}
 
-      <div className="grid grid-cols-1 items-start gap-5 min-[1100px]:grid-cols-[minmax(0,1fr)_210px]">
+      <div className="grid grid-cols-1 items-start gap-5 min-[1150px]:grid-cols-[minmax(0,1fr)_210px]">
         <div className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-2">
             <h2 className="text-lg font-semibold text-gray-800">{t('personalHome.insights')}</h2>
@@ -307,7 +307,7 @@ export default function HomePanelV2({
           )}
         </div>
 
-        <aside className="min-w-0 space-y-3 min-[1100px]:pt-8">
+        <aside className="min-w-0 space-y-3 min-[1150px]:pt-8">
           <section className="rounded-2xl border border-gray-200/70 bg-white p-4">
             <div className="flex flex-wrap items-center justify-between gap-1">
               <h2 className="text-sm font-semibold text-gray-900">{t('personalHome.modes')}</h2>
