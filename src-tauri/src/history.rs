@@ -43,6 +43,16 @@ pub struct ArchiveStats {
     pub total_records: usize,
 }
 
+/// Local-calendar activity aggregated from all retained history.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyActivity {
+    pub date: String,
+    pub count: u64,
+    pub words: u64,
+    pub duration: u64,
+}
+
 /// 完整统计信息
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +64,12 @@ pub struct StatsData {
     pub today_date: String,
     pub first_record_date: Option<String>,
     pub active_days: u64,
+    #[serde(default)]
+    pub current_streak: u64,
+    #[serde(default)]
+    pub longest_streak: u64,
+    #[serde(default)]
+    pub daily_activity: Vec<DailyActivity>,
 }
 
 /// 数据库连接管理（使用 Mutex 保证线程安全）
@@ -367,11 +383,15 @@ pub fn get_archive_stats() -> Result<ArchiveStats, String> {
     })
 }
 
-/// 获取完整统计信息（实时计算）
+/// 获取完整统计信息（实时计算；不读取历史正文到前端）
 #[tauri::command]
-pub fn get_full_stats() -> Result<StatsData, String> {
-    let conn = get_db_connection()?;
-    compute_stats_from_history(&conn)
+pub async fn get_full_stats() -> Result<StatsData, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let conn = get_db_connection()?;
+        compute_stats_from_history(&conn)
+    })
+    .await
+    .map_err(|error| format!("History statistics task failed: {error}"))?
 }
 
 /// 重新计算统计数据（从数据库实时计算）
@@ -381,38 +401,105 @@ pub fn rebuild_stats() -> Result<StatsData, String> {
     compute_stats_from_history(&conn)
 }
 
-/// 内部函数：实时计算统计数据
 fn compute_stats_from_history(conn: &Connection) -> Result<StatsData, String> {
-    let today = get_today_date_string();
+    compute_stats_for_date(conn, chrono::Local::now().date_naive())
+}
 
-    // 一次查询获取所有统计
-    // 注意：timestamp 是毫秒级，需要除以 1000 转换为秒，才能正确使用 unixepoch
-    let stats: StatsData = conn
-        .query_row(
-            "SELECT
-                COALESCE(SUM(duration), 0) as total_duration,
-                COALESCE(SUM(word_count), 0) as total_words,
-                COUNT(*) as total_count,
-                SUM(CASE WHEN DATE(timestamp/1000, 'unixepoch', 'localtime') = ?1 THEN 1 ELSE 0 END) as today_count,
-                COUNT(DISTINCT DATE(timestamp/1000, 'unixepoch', 'localtime')) as active_days,
-                MIN(DATE(timestamp/1000, 'unixepoch', 'localtime')) as first_record_date
-            FROM history",
-            params![today],
-            |row| {
-                Ok(StatsData {
-                    total_duration: row.get::<_, u64>(0)?,
-                    total_words: row.get::<_, u64>(1)?,
-                    total_count: row.get::<_, u64>(2)?,
-                    today_count: row.get::<_, u64>(3)?,
-                    today_date: today.clone(),
-                    active_days: row.get::<_, u64>(4)?,
-                    first_record_date: row.get::<_, Option<String>>(5)?,
-                })
-            },
+fn compute_stats_for_date(
+    conn: &Connection,
+    today: chrono::NaiveDate,
+) -> Result<StatsData, String> {
+    // One grouped query keeps totals and calendar consistent, handles empty
+    // databases, and never depends on the history-page limit.
+    let mut stmt = conn
+        .prepare(
+            "SELECT DATE(timestamp / 1000, 'unixepoch', 'localtime') AS day,
+                    COUNT(*), COALESCE(SUM(word_count), 0), COALESCE(SUM(duration), 0)
+             FROM history
+             GROUP BY day
+             ORDER BY day",
         )
-        .map_err(|e| format!("Failed to compute stats: {}", e))?;
+        .map_err(|error| format!("Failed to prepare history statistics: {error}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, u64>(1)?,
+                row.get::<_, u64>(2)?,
+                row.get::<_, u64>(3)?,
+            ))
+        })
+        .map_err(|error| format!("Failed to query history statistics: {error}"))?;
+    let mut stats = StatsData {
+        today_date: today.format("%Y-%m-%d").to_string(),
+        ..StatsData::default()
+    };
 
+    for row in rows {
+        let (date, count, words, duration) =
+            row.map_err(|error| format!("Failed to read history statistics: {error}"))?;
+        stats.total_count += count;
+        stats.total_words += words;
+        stats.total_duration += duration;
+        // An invalid timestamp still contributes to the overall totals,
+        // but cannot be assigned to a calendar date.
+        if let Some(date) = date {
+            if date == stats.today_date {
+                stats.today_count = count;
+            }
+            stats.daily_activity.push(DailyActivity {
+                date,
+                count,
+                words,
+                duration,
+            });
+        }
+    }
+
+    stats.active_days = stats.daily_activity.len() as u64;
+    stats.first_record_date = stats.daily_activity.first().map(|day| day.date.clone());
+    let (current, longest) = calculate_streaks(&stats.daily_activity, today);
+    stats.current_streak = current;
+    stats.longest_streak = longest;
     Ok(stats)
+}
+
+fn calculate_streaks(
+    activity: &[DailyActivity],
+    today: chrono::NaiveDate,
+) -> (u64, u64) {
+    let mut previous: Option<chrono::NaiveDate> = None;
+    let mut run = 0u64;
+    let mut longest = 0u64;
+    for day in activity {
+        let Ok(date) = chrono::NaiveDate::parse_from_str(&day.date, "%Y-%m-%d") else {
+            continue;
+        };
+        if date > today || day.count == 0 {
+            continue;
+        }
+        run = if previous
+            .map(|last| date.signed_duration_since(last).num_days() == 1)
+            .unwrap_or(false)
+        {
+            run + 1
+        } else {
+            1
+        };
+        longest = longest.max(run);
+        previous = Some(date);
+    }
+
+    // Today is still in progress: a streak ending yesterday remains active.
+    let current = if previous
+        .map(|last| today.signed_duration_since(last).num_days() <= 1)
+        .unwrap_or(false)
+    {
+        run
+    } else {
+        0
+    };
+    (current, longest)
 }
 
 /// 生成随机数
@@ -425,15 +512,67 @@ fn rand_number() -> u32 {
     ((seed.wrapping_mul(1103515245).wrapping_add(12345)) >> 16) as u32 % 1_000_000_000
 }
 
-/// 获取今天的日期字符串
-fn get_today_date_string() -> String {
-    let now = chrono::Local::now();
-    now.format("%Y-%m-%d").to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_uses_all_history_and_local_calendar_streaks() {
+        use chrono::TimeZone;
+        let conn = Connection::open_in_memory().unwrap();
+        init_db_schema(&conn).unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 6).unwrap();
+        let mut id = 0u64;
+        for (day, count) in [(1, 1), (2, 105), (3, 1), (5, 1), (6, 1)] {
+            let timestamp = chrono::Local
+                .with_ymd_and_hms(2026, 1, day, 12, 0, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis();
+            for _ in 0..count {
+                id += 1;
+                conn.execute(
+                    "INSERT INTO history (id, timestamp, content, duration, word_count)
+                     VALUES (?1, ?2, 'text', 60, 100)",
+                    params![id.to_string(), timestamp],
+                )
+                .unwrap();
+            }
+        }
+        let stats = compute_stats_for_date(&conn, today).unwrap();
+        assert_eq!(stats.total_count, 109);
+        assert_eq!(stats.total_words, 10_900);
+        assert_eq!(stats.total_duration, 6_540);
+        assert_eq!(stats.today_count, 1);
+        assert_eq!(stats.active_days, 5);
+        assert_eq!(stats.first_record_date.as_deref(), Some("2026-01-01"));
+        assert_eq!(stats.daily_activity[1].count, 105);
+        assert_eq!(stats.current_streak, 2);
+        assert_eq!(stats.longest_streak, 3);
+
+        let tomorrow = today.succ_opt().unwrap();
+        let tomorrow_stats = compute_stats_for_date(&conn, tomorrow).unwrap();
+        assert_eq!(tomorrow_stats.today_count, 0);
+        assert_eq!(tomorrow_stats.current_streak, 2);
+        assert_eq!(
+            compute_stats_for_date(&conn, tomorrow.succ_opt().unwrap())
+                .unwrap()
+                .current_streak,
+            0
+        );
+
+        conn.execute("DELETE FROM history", []).unwrap();
+        let empty = compute_stats_for_date(&conn, today).unwrap();
+        assert_eq!(empty.total_count, 0);
+        assert_eq!(empty.today_count, 0);
+        assert_eq!(empty.total_words, 0);
+        assert_eq!(empty.total_duration, 0);
+        assert_eq!(empty.active_days, 0);
+        assert_eq!(empty.current_streak, 0);
+        assert_eq!(empty.longest_streak, 0);
+        assert!(empty.first_record_date.is_none());
+        assert!(empty.daily_activity.is_empty());
+    }
 
     #[test]
     fn history_search_matches_older_records_and_paginates_by_timestamp() {

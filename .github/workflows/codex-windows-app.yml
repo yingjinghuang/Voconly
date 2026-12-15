@@ -62,6 +62,30 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Validate release frontend and dashboard calculations
+        if: env.CODEX_RELEASE_BUILD == 'true'
+        shell: pwsh
+        run: |
+          pnpm build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test tests/home-stats.test.mts
+
+      - name: Validate release voice, input and history regressions
+        if: env.CODEX_RELEASE_BUILD == 'true'
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --bin voconly-tauri history::tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --bin voconly-tauri audio::silero::tests::multiple_silero_sessions_share_one_ort_environment -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --bin voconly-tauri commands::transcribe::api_asr_tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --bin voconly-tauri text_input::windows::correction_watch_tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib dictionary:: -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/plugins/keyhook/Cargo.toml -- --test-threads=1
+
       - name: Configure manual Windows installer
         shell: pwsh
         run: |

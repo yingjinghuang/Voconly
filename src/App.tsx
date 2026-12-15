@@ -1475,9 +1475,6 @@ function App() {
         reportTextDelivery(result, recognizedText);
         log.debug(`Saved history record id=${newRecord.id}, chars=${newRecord.content.length}`);
 
-        // 通知首页刷新统计数据
-        window.dispatchEvent(new CustomEvent('history-updated'));
-
         // 结束处理流程，药丸保持显示错误状态
         return;
       }
@@ -1553,9 +1550,6 @@ function App() {
       setHistory(prev => [newRecord, ...prev]);
       reportTextDelivery(deliveryResult, historyContent);
       log.debug(`Saved history record id=${newRecord.id}, chars=${newRecord.content.length}`);
-
-      // 通知首页刷新统计数据
-      window.dispatchEvent(new CustomEvent('history-updated'));
 
       // Print timing summary
       const totalDuration = Date.now() - totalStart;
@@ -2010,7 +2004,7 @@ function App() {
           )}
 
           {/* Content Area - 可滚动区域 */}
-          <div className="flex-1 overflow-y-auto py-8 px-16">
+          <div className={`min-w-0 flex-1 overflow-y-auto ${activeNav === 'home' ? 'bg-[#f7f8fa] px-5 py-5 sm:px-7 lg:px-8' : 'py-8 px-16'}`}>
             {activeNav === 'models' && (
               <ModelConfigPanel
                 downloadStates={downloadStates}
