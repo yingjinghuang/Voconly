@@ -9,6 +9,12 @@ const log = createLogger('History');
 let historyCache: HistoryRecord[] | null = null;
 let totalCount: number = 0;
 
+// Emit only after the backend mutation succeeds so the dashboard can refresh
+// from authoritative SQLite data (including deletions and full clears).
+function notifyHistoryUpdated(): void {
+  window.dispatchEvent(new CustomEvent('history-updated'));
+}
+
 // 类型转换：前端 camelCase -> 后端 camelCase (Rust 端已使用 camelCase)
 interface RustHistoryRecord {
   id: string;
@@ -141,6 +147,7 @@ export async function saveHistory(history: HistoryRecord[]): Promise<void> {
     await invoke('save_history', { history: rustHistory });
     // 更新总数
     totalCount = history.length;
+    notifyHistoryUpdated();
   } catch (error) {
     log.error(`Failed to save history: ${error}`);
   }
@@ -168,6 +175,7 @@ export async function addHistoryRecord(record: Omit<HistoryRecord, 'id'>): Promi
 
     // 更新总数
     totalCount += 1;
+    notifyHistoryUpdated();
 
     return newRecord;
   } catch (error) {
@@ -190,6 +198,7 @@ export async function deleteHistoryRecord(id: string): Promise<void> {
 
     // 更新总数
     totalCount = Math.max(0, totalCount - 1);
+    notifyHistoryUpdated();
   } catch (error) {
     log.error(`Failed to delete history record: ${error}`);
     throw error;
@@ -205,6 +214,7 @@ export async function clearHistory(): Promise<void> {
 
   try {
     await invoke('clear_history');
+    notifyHistoryUpdated();
   } catch (error) {
     log.error(`Failed to clear history: ${error}`);
   }
@@ -233,13 +243,24 @@ export async function getArchiveStats(): Promise<ArchiveStats> {
 /**
  * 完整统计信息
  */
+export interface DailyActivity {
+  date: string;
+  count: number;
+  words: number;
+  duration: number;
+}
+
 export interface FullStats {
   totalDuration: number;
   totalWords: number;
   totalCount: number;
   todayCount: number;
-  firstRecordDate?: string;
+  todayDate: string;
+  firstRecordDate?: string | null;
   activeDays: number;
+  currentStreak: number;
+  longestStreak: number;
+  dailyActivity: DailyActivity[];
 }
 
 /**
@@ -250,7 +271,7 @@ export async function getFullStats(): Promise<FullStats> {
     return await invoke<FullStats>('get_full_stats');
   } catch (error) {
     log.error(`Failed to get full stats: ${error}`);
-    return { totalDuration: 0, totalWords: 0, totalCount: 0, todayCount: 0, activeDays: 0 };
+    throw error;
   }
 }
 
@@ -262,7 +283,7 @@ export async function rebuildStats(): Promise<FullStats> {
     return await invoke<FullStats>('rebuild_stats');
   } catch (error) {
     log.error(`Failed to rebuild stats: ${error}`);
-    return { totalDuration: 0, totalWords: 0, totalCount: 0, todayCount: 0, activeDays: 0 };
+    return { totalDuration: 0, totalWords: 0, totalCount: 0, todayCount: 0, todayDate: '', activeDays: 0, currentStreak: 0, longestStreak: 0, dailyActivity: [] };
   }
 }
 
