@@ -11,7 +11,8 @@ on:
       - "package.json"
       - "pnpm-lock.yaml"
       - ".github/workflows/validate-pr.yml"
-      - "docs/v0.6.2-plan.md"
+      - "docs/*-plan.md"
+      - "tests/home-stats.test.mts"
 
 permissions:
   contents: read
@@ -60,6 +61,9 @@ jobs:
       - name: TypeScript and Vite build
         run: pnpm build
 
+      - name: Home dashboard regression tests
+        run: node --test tests/home-stats.test.mts
+
       - name: Rust compile check
         shell: pwsh
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml
@@ -74,6 +78,8 @@ jobs:
           cargo test --locked --manifest-path src-tauri/Cargo.toml --bin voconly-tauri text_input::windows::correction_watch_tests -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --lib dictionary:: -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --bin voconly-tauri history::tests -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/plugins/keyhook/Cargo.toml -- --test-threads=1
 
