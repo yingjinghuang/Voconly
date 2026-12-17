@@ -781,6 +781,22 @@ pub async fn llm_process_text_for_scene_with_progress(
 
     record_processing_time(&llm_performance, &result, &model_id, text_len, start_time);
 
+    if matches!(provider_id_for_log.as_str(), "codex" | "uai")
+        && matches!(prompt_type.as_str(), "" | "lightPolish")
+        && custom_prompt.as_deref().is_none_or(|value| value.trim().is_empty())
+    {
+        if let Ok(response) = &result {
+            if response.success {
+                let (digits, latin) = edit_signals(&text, &response.text);
+                info!(target: "voconly::edit_metrics",
+                    "[Edit] service={} result=returned input_chars={} output_chars={} unchanged={} missing_digit_groups={} missing_latin_words={}",
+                    provider_id_for_log, text_len, response.text.chars().count(), text == response.text, digits, latin);
+            } else {
+                info!(target: "voconly::edit_metrics", "[Edit] service={} result=original_after_error", provider_id_for_log);
+            }
+        }
+    }
+
     // 根据 output_script 配置进行繁简转换
     if output_script == "zh-TW" {
         if let Ok(ref mut response) = result {
@@ -792,6 +808,33 @@ pub async fn llm_process_text_for_scene_with_progress(
     }
 
     result
+}
+
+// Counts are review signals only. Correcting a recognition error can also
+// change a word. Never log the actual tokens or block a valid transformation.
+fn edit_signals(before: &str, after: &str) -> (usize, usize) {
+    fn missing(before: &str, after: &str, keep: fn(&char) -> bool) -> usize {
+        let tokens = |s: &str| {
+            let mut counts = std::collections::HashMap::new();
+            for word in s.split(|c| !keep(&c)).filter(|w| !w.is_empty()) {
+                *counts.entry(word.to_ascii_lowercase()).or_insert(0usize) += 1;
+            }
+            counts
+        };
+        let available = tokens(after);
+        tokens(before).into_iter().map(|(key, n)| {
+            n.saturating_sub(available.get(&key).copied().unwrap_or_default())
+        }).sum()
+    }
+    (missing(before, after, char::is_ascii_digit), missing(before, after, char::is_ascii_alphabetic))
+}
+
+#[test]
+fn edit_checks_count_missing_terms_not_punctuation_or_capitalization() {
+    assert_eq!(edit_signals("测 API 12 次", "测 api 12 次。"), (0, 0));
+    assert_eq!(edit_signals("测 API 和 Codex 12 次", "测 API 112 次。"), (1, 1));
+    assert_eq!(edit_signals("API 3 和 API 3", "API 3。"), (1, 1));
+    assert_eq!(edit_signals("十二次", "12次。"), (0, 0));
 }
 
 /// 获取 LLM Profile（按场景 ID）
@@ -928,6 +971,44 @@ pub async fn codex_test_polishing(
         paragraph.unwrap_or(false),
     ).await?;
     Ok(start.elapsed().as_millis() as u64)
+}
+
+// Both routes use the same built-in Chinese preset, without the user's
+// dictionary, recordings, history, custom prompts or a provider switch.
+#[tauri::command]
+pub async fn compare_polish_sample(
+    services: State<'_, AppServices>,
+    provider: String,
+    model: String,
+    sample: usize,
+) -> Result<(String, String), String> {
+    let samples: serde_json::Value = serde_json::from_str(
+        include_str!("../../../src/services/polishSamples.json")
+    ).map_err(|_| "Invalid samples")?;
+    let locale: serde_json::Value = serde_json::from_str(
+        include_str!("../../../src/locales/zh.json")
+    ).map_err(|_| "Invalid preset")?;
+    let text = samples[sample]["input"].as_str().ok_or("Unknown sample")?;
+    let prompt = locale["llmConfig"]["presets"]["lightPolish"].as_str().ok_or("Missing preset")?;
+    if model.trim().is_empty() {
+        return Err("Model unavailable".into());
+    }
+    match provider.as_str() {
+        "codex" => crate::llm::CodexProvider::quality_sample(&model, text, prompt).await,
+        "uai" => {
+            let saved = {
+                let config = services.config.lock().map_err(|_| "uai_save")?;
+                config.llm_providers.get("uai").filter(|p| p.enabled)
+                    .and_then(|p| p.default_model.clone()).ok_or("uai_missing")?
+            };
+            if saved != model {
+                return Err("uai_models".into());
+            }
+            let edit = UaiProvider::quality_sample(&model, prompt, text).await?;
+            Ok((edit, model))
+        }
+        _ => Err("Invalid provider".into()),
+    }
 }
 
 // ============== Provider 管理命令 ==============

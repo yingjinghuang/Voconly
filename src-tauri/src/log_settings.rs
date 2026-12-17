@@ -71,7 +71,7 @@ pub fn level_filter_from_u8(level: u8) -> log::LevelFilter {
 pub fn file_enabled(metadata: &log::Metadata<'_>, level: log::LevelFilter) -> bool {
     metadata.level() <= level
         || (level == log::LevelFilter::Warn
-            && matches!(metadata.target(), "voconly::codex_metrics" | "voconly::uai_metrics")
+            && matches!(metadata.target(), "voconly::codex_metrics" | "voconly::uai_metrics" | "voconly::mic_metrics" | "voconly::edit_metrics")
             && metadata.level() == log::Level::Info)
 }
 

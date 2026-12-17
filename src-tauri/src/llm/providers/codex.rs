@@ -38,14 +38,16 @@ const PARAGRAPH_INSTRUCTION: &str =
     "仅添加中文标点并以句号结尾。保留所有原字和顺序，不改写、不增删文字。";
 
 #[derive(Clone, Copy)]
-enum Sample {
+enum Sample<'a> {
     Sentence,
     Paragraph,
+    Quality(&'a str, &'a str),
 }
 
-impl Sample {
-    fn request(self) -> (&'static str, &'static str) {
+impl<'a> Sample<'a> {
+    fn request(self) -> (&'a str, &'a str) {
         match self {
+            Self::Quality(input, instruction) => (input, instruction),
             Self::Sentence => (PROBE_INPUT, PROBE_INSTRUCTION),
             Self::Paragraph => (PARAGRAPH_INPUT, PARAGRAPH_INSTRUCTION),
         }
@@ -54,6 +56,7 @@ impl Sample {
     fn valid(self, text: &str) -> bool {
         let text = text.trim();
         match self {
+            Self::Quality(_, _) => !text.is_empty(),
             Self::Sentence => text == PROBE_EXPECTED,
             Self::Paragraph => {
                 text.ends_with('。')
@@ -202,6 +205,8 @@ struct TurnTrace {
     last_event_ms: Option<u128>,
     retries: usize,
     retry_kind: &'static str,
+    first_retry_ms: Option<u128>,
+    retry_status: Option<u16>,
     unmatched_completions: usize,
 }
 
@@ -229,6 +234,8 @@ impl TurnTrace {
             last_event_ms: None,
             retries: 0,
             retry_kind: "none",
+            first_retry_ms: None,
+            retry_status: None,
             unmatched_completions: 0,
         }
     }
@@ -262,6 +269,12 @@ impl TurnTrace {
             "error" if params["willRetry"] == true => {
                 self.retries += 1;
                 self.retry_kind = codex_error_kind(&params["error"]);
+                self.first_retry_ms.get_or_insert(now);
+                self.retry_status = params["error"]["codexErrorInfo"]
+                    .as_object()
+                    .and_then(|info| info.values().find_map(|e| e["httpStatusCode"].as_u64()))
+                    .filter(|status| (100..=599).contains(status))
+                    .map(|status| status as u16);
             }
             "error" => self.failure_kind = codex_error_kind(&params["error"]),
             "turn/completed" if params["turn"]["status"] == "failed" => {
@@ -301,7 +314,7 @@ impl Drop for TurnTrace {
                 "account_ready_ms={:?} thread_ready_ms={:?} accepted_ms={:?} ",
                 "first_agent_text_ms={:?} last_event_ms={:?} retries={} last_retry={} ",
                 "failure={} unmatched_completions={} input_tokens={:?} cached_input_tokens={:?} ",
-                "output_tokens={:?} reasoning_tokens={:?} text_chars={}"
+                "output_tokens={:?} reasoning_tokens={:?} text_chars={} first_retry_ms={:?} retry_http={:?}"
             ),
             self.operation,
             self.stage,
@@ -324,7 +337,9 @@ impl Drop for TurnTrace {
             self.cached_tokens,
             self.output_tokens,
             self.reasoning_tokens,
-            self.text_chars
+            self.text_chars,
+            self.first_retry_ms,
+            self.retry_status
         );
     }
 }
@@ -334,6 +349,7 @@ struct AgentText {
     id: String,
     text: String,
     phase: Option<String>,
+    completed: bool,
 }
 
 #[derive(Default)]
@@ -357,7 +373,10 @@ impl TurnOutput {
     fn append_delta(&mut self, params: &Value) {
         if let Some(delta) = params.get("delta").and_then(Value::as_str) {
             let id = params.get("itemId").and_then(Value::as_str).unwrap_or("");
-            self.message_mut(id).text.push_str(delta);
+            let item = self.message_mut(id);
+            if !item.completed {
+                item.text.push_str(delta);
+            }
         }
     }
 
@@ -372,6 +391,7 @@ impl TurnOutput {
         let id = item.get("id").and_then(Value::as_str).unwrap_or("");
         let message = self.message_mut(id);
         // item/completed is authoritative, including when a delta was missed.
+        message.completed = true;
         message.text = text.to_string();
         message.phase = item
             .get("phase")
@@ -384,6 +404,11 @@ impl TurnOutput {
             .messages
             .iter()
             .any(|message| message.phase.as_deref() == Some("final_answer"));
+        // An interrupted stream can leave an orphan delta with a different
+        // item ID. Never prepend that fragment to a completed assistant item.
+        let has_completed = self.messages.iter().any(|message| {
+            message.completed && message.phase.as_deref() != Some("commentary")
+        });
         let output = self
             .messages
             .iter()
@@ -392,6 +417,7 @@ impl TurnOutput {
                     message.phase.as_deref() == Some("final_answer")
                 } else {
                     message.phase.as_deref() != Some("commentary")
+                        && (!has_completed || message.completed)
                 }
             })
             .map(|message| message.text.trim())
@@ -1000,7 +1026,14 @@ impl CodexProvider {
                 Sample::Sentence
             },
         )
-        .await
+        .await.map(|_| ())
+    }
+
+    pub(crate) async fn quality_sample(model: &str, input: &str, instruction: &str)
+        -> Result<(String, String), String>
+    {
+        Self::probe(app_server_slot(), model, PROBE_TIMEOUT, &POLISH_REQUESTED, true,
+            Sample::Quality(input, instruction)).await
     }
 
     async fn probe(
@@ -1009,10 +1042,14 @@ impl CodexProvider {
         budget: Duration,
         interrupt: &Notify,
         compact: bool,
-        sample: Sample,
-    ) -> Result<(), String> {
+        sample: Sample<'_>,
+    ) -> Result<(String, String), String> {
         let (input, instruction) = sample.request();
-        let mut trace = TurnTrace::new("probe");
+        let mut trace = TurnTrace::new(if matches!(sample, Sample::Quality(..)) {
+            "quality"
+        } else {
+            "probe"
+        });
         trace.text_chars = input.chars().count();
         trace.compact = compact;
         trace.identify_model(model);
@@ -1064,7 +1101,7 @@ impl CodexProvider {
         }
         trace.outcome = "passed";
         lease.reusable = true;
-        Ok(())
+        Ok((output, trace.model.clone()))
     }
 
     fn build_developer_instructions(transform_instruction: &str) -> String {
@@ -1632,6 +1669,43 @@ mod tests {
                 slot.lock().await.is_none(),
                 "cancelled stream must not be reused"
             );
+        });
+    }
+
+    #[test]
+    fn stale_partial_text_cannot_contaminate_a_completed_edit() {
+        let mut output = TurnOutput::default();
+        output.append_delta(&json!({"itemId":"partial","delta":"incomplete"}));
+        output.complete_item(&json!({"type":"agentMessage","id":"answer","text":"Final text."}));
+        output.append_delta(&json!({"itemId":"answer","delta":"late"}));
+        assert_eq!(output.finish().unwrap(), "Final text.");
+        let mut streamed = TurnOutput::default();
+        streamed.append_delta(&json!({"itemId":"only","delta":"Streamed answer"}));
+        assert_eq!(streamed.finish().unwrap(), "Streamed answer");
+    }
+
+    #[test]
+    fn retry_status_is_numeric_and_first_retry_is_stable() {
+        let mut trace = TurnTrace::new("test");
+        trace.observe("error", &json!({"willRetry":true, "error":{"codexErrorInfo":
+            {"responseStreamDisconnected":{"httpStatusCode":503}}}}));
+        assert_eq!(trace.retry_kind, "server");
+        assert_eq!(trace.retry_status, Some(503));
+        let first = trace.first_retry_ms.unwrap();
+        trace.observe("error", &json!({"willRetry":true, "error":{"codexErrorInfo":
+            {"httpConnectionFailed":{"httpStatusCode":999999}}}}));
+        assert_eq!(trace.first_retry_ms, Some(first));
+        assert_eq!(trace.retry_status, None);
+    }
+
+    #[test]
+    fn quality_sample_returns_the_edit_instead_of_grading_it_as_punctuation() {
+        runtime().block_on(async {
+            let slot = Mutex::new(Some(mock_server("transform").await));
+            let (edit, model) = CodexProvider::probe(&slot, "selected-model", PROBE_TIMEOUT,
+                &Notify::new(), true, Sample::Quality("Mixed 中文", "Polish")).await.unwrap();
+            assert_eq!(edit, "Polished final text.");
+            assert_eq!(model, "selected-model");
         });
     }
 

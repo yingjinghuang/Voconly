@@ -283,6 +283,38 @@ enum AudioChunk {
     EndOfStream,
 }
 
+#[derive(PartialEq, Debug)]
+enum FrameAction {
+    Forward,
+    End,
+    Discard,
+}
+
+fn frame_action(stopped: bool, eos_sent: &mut bool) -> FrameAction {
+    if !stopped {
+        *eos_sent = false;
+        FrameAction::Forward
+    } else if std::mem::replace(eos_sent, true) {
+        FrameAction::Discard
+    } else {
+        FrameAction::End
+    }
+}
+
+#[test]
+fn idle_callbacks_never_forward_audio_and_each_stop_signals_once() {
+    use FrameAction::*;
+    let mut sent = false;
+    for _ in 0..3 {
+        assert_eq!(frame_action(true, &mut sent), End);
+        for _ in 0..100 {
+            assert_eq!(frame_action(true, &mut sent), Discard);
+        }
+        assert_eq!(frame_action(false, &mut sent), Forward);
+        assert_eq!(frame_action(false, &mut sent), Forward);
+    }
+}
+
 /// Audio capture with VAD integration
 pub struct AudioCapture {
     device: Option<Device>,
@@ -336,8 +368,8 @@ impl AudioCapture {
         })
     }
 
-    /// Open the microphone and start the worker thread
-    pub fn open(&mut self) -> Result<()> {
+    /// Return true only when reusing an existing healthy microphone stream.
+    pub fn open(&mut self) -> Result<bool> {
         let start_time = std::time::Instant::now();
         log::info!("[TIMING] [Capture] AudioCapture::open() 入口 - at: {}ms (from start: 0ms)", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
 
@@ -373,8 +405,12 @@ impl AudioCapture {
         }
 
         if self.worker_handle.is_some() {
-            log::info!("[TIMING] [Capture] open() 已打开且音频流健康，跳过 - elapsed: 0ms");
-            return Ok(());
+            let current = cpal::default_host().default_input_device().and_then(|d| d.name().ok());
+            let previous = self.device.as_ref().and_then(|d| d.name().ok());
+            if current.is_some() && current == previous {
+                return Ok(true);
+            }
+            self.close()?;
         }
 
         let (sample_tx, sample_rx) = mpsc::channel::<AudioChunk>();
@@ -396,10 +432,12 @@ impl AudioCapture {
         last_stream_callback_ms.store(0, Ordering::Release);
 
         let worker = std::thread::spawn(move || {
-            let stop_flag = Arc::new(AtomicBool::new(false));
+            // Do not copy microphone data until the worker accepts Start.
+            let stop_flag = Arc::new(AtomicBool::new(true));
             let stop_flag_for_stream = stop_flag.clone();
 
             let init_result = (|| -> Result<(cpal::Stream, u32), String> {
+                let setup = Instant::now();
                 let config = AudioCapture::get_preferred_config(&thread_device)
                     .map_err(|e| format!("Failed to fetch preferred config: {e}"))?;
 
@@ -414,6 +452,7 @@ impl AudioCapture {
                     config.sample_format()
                 );
 
+                let build = Instant::now();
                 let stream = match config.sample_format() {
                     cpal::SampleFormat::I16 => AudioCapture::build_stream::<i16>(
                         &thread_device,
@@ -450,6 +489,7 @@ impl AudioCapture {
                     }
                 };
 
+                let play = Instant::now();
                 stream
                     .play()
                     .map_err(|e| format!("Failed to start microphone stream: {e}"))?;
@@ -477,6 +517,10 @@ impl AudioCapture {
                     first_callback_wait.elapsed().as_millis()
                 );
 
+                info!(target: "voconly::mic_metrics",
+                    "[Mic] format_ms={} build_ms={} play_ms={} callback_ms={}",
+                    build.duration_since(setup).as_millis(), play.duration_since(build).as_millis(),
+                    first_callback_wait.duration_since(play).as_millis(), first_callback_wait.elapsed().as_millis());
                 Ok((stream, sample_rate))
             })();
 
@@ -501,7 +545,7 @@ impl AudioCapture {
                 self.cmd_tx = Some(cmd_tx);
                 self.worker_handle = Some(worker);
                 log::info!("[TIMING] [Capture] AudioCapture::open() 完成 - elapsed: {}ms", start_time.elapsed().as_millis());
-                Ok(())
+                Ok(false)
             }
             Ok(Err(error_message)) => {
                 let _ = worker.join();
@@ -643,14 +687,14 @@ impl AudioCapture {
             last_callback_for_data.store(now_millis(), Ordering::Release);
             stream_healthy_for_data.store(true, Ordering::Release);
 
-            if stop_flag.load(Ordering::Relaxed) {
-                if !eos_sent {
+            match frame_action(stop_flag.load(Ordering::Acquire), &mut eos_sent) {
+                FrameAction::Discard => return,
+                FrameAction::End => {
                     let _ = sample_tx.send(AudioChunk::EndOfStream);
-                    eos_sent = true;
+                    return;
                 }
-                return;
+                FrameAction::Forward => {}
             }
-            eos_sent = false;
 
             output_buffer.clear();
 
@@ -981,25 +1025,34 @@ fn run_consumer(
         samples.len() as f64 / WHISPER_SAMPLE_RATE as f64
     }
 
+    let mut idle_since = Instant::now();
     loop {
-        let chunk = match sample_rx.recv_timeout(Duration::from_millis(MAX_RECV_TIMEOUT_MS)) {
-            Ok(c) => c,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                log::error!(
-                    "Audio stream timeout after {}ms - stream may be dead",
-                    MAX_RECV_TIMEOUT_MS
-                );
-                break;
+        // While idle the audio callback only updates its heartbeat. Block on
+        // commands, not audio, so Start and Shutdown can wake us immediately.
+        let mut idle_cmd = None;
+        let raw = if !recording {
+            let remaining = Duration::from_secs(60).saturating_sub(idle_since.elapsed());
+            if remaining.is_zero() {
+                return;
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                log::info!("Audio stream disconnected");
-                break;
+            match cmd_rx.recv_timeout(remaining) {
+                Ok(cmd) => idle_cmd = Some(cmd),
+                Err(_) => {
+                    log::info!(target: "voconly::mic_metrics", "[Mic] standby_closed");
+                    return;
+                }
             }
-        };
-
-        let raw = match chunk {
-            AudioChunk::Samples(s) => s,
-            AudioChunk::EndOfStream => continue,
+            Vec::new()
+        } else {
+            match sample_rx.recv_timeout(Duration::from_millis(MAX_RECV_TIMEOUT_MS)) {
+                Ok(AudioChunk::Samples(samples)) => samples,
+                Ok(AudioChunk::EndOfStream) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    log::error!("Audio stream timeout after {}ms", MAX_RECV_TIMEOUT_MS);
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         };
 
         // Process audio frames through VAD
@@ -1314,7 +1367,7 @@ fn run_consumer(
         }
 
         // Check for commands
-        while let Ok(cmd) = cmd_rx.try_recv() {
+        while let Some(cmd) = idle_cmd.take().or_else(|| cmd_rx.try_recv().ok()) {
             match cmd {
                 Cmd::Start(scene_id, start_reply) => {
                     live.store(false, Ordering::Release);
@@ -1325,7 +1378,11 @@ fn run_consumer(
                     current_soft_threshold_secs = SOFT_THRESHOLD_SECS;
                     current_hard_threshold_secs = HARD_THRESHOLD_SECS;
                     api_asr_mode = false;
-                    stop_flag.store(false, Ordering::Relaxed);
+                    // A previous session may have a late end marker or FFT tail.
+                    while sample_rx.try_recv().is_ok() {}
+                    frame_resampler = FrameResampler::new(
+                        in_sample_rate as usize, WHISPER_SAMPLE_RATE, Duration::from_millis(32),
+                    );
                     processed_samples.clear();
                     recording = true;
                     last_vad_status = false;
@@ -1420,11 +1477,12 @@ fn run_consumer(
 
                     log::info!("[Capture] Recording started (streaming_mode: {}, use_streaming_channel: {}, scene: {})",
                         streaming_mode, use_streaming_channel, current_scene_id);
+                    stop_flag.store(false, Ordering::Release);
                     let _ = start_reply.send(Ok(()));
                 }
                 Cmd::Stop(reply_tx) => {
                     recording = false;
-                    stop_flag.store(true, Ordering::Relaxed);
+                    stop_flag.store(true, Ordering::Release);
                     log::info!(
                         "[Capture] Stop command received, streaming_mode: {}, use_streaming_channel: {}",
                         streaming_mode, use_streaming_channel
@@ -1714,8 +1772,8 @@ fn run_consumer(
                     app_handle.state::<Mutex<super::recovery::Inbox>>()
                         .lock().unwrap_or_else(|e| e.into_inner())
                         .finish(std::mem::take(&mut segments));
+                    idle_since = Instant::now();
                     let _ = reply_tx.send(std::mem::take(&mut processed_samples));
-                    stop_flag.store(false, Ordering::Relaxed);
 
                     #[cfg(feature = "local-asr")]
                     {
@@ -1742,7 +1800,7 @@ fn run_consumer(
                     recognition_session_id = recognition_session_id.wrapping_add(1);
                     rolling_asr_context.clear();
                     recording = false;
-                    stop_flag.store(true, Ordering::Relaxed);
+                    stop_flag.store(true, Ordering::Release);
                     log::info!("[Capture] Cancel command received, discarding all audio data");
 
                     // 清空预览文本
@@ -1812,7 +1870,7 @@ fn run_consumer(
                         log::info!("[Capture] Cancel: stream router cleared");
                     }
 
-                    stop_flag.store(false, Ordering::Relaxed);
+                    idle_since = Instant::now();
                     log::info!("Recording cancelled, all data discarded");
                 }
                 Cmd::SetStreamingMode(enabled) => {
@@ -1820,7 +1878,7 @@ fn run_consumer(
                     log::info!("Streaming mode set to: {}", enabled);
                 }
                 Cmd::Shutdown => {
-                    stop_flag.store(true, Ordering::Relaxed);
+                    stop_flag.store(true, Ordering::Release);
                     return;
                 }
             }

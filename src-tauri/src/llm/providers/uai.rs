@@ -184,6 +184,18 @@ impl UaiProvider {
         models(&send(login.authorize(request)?).await?)
     }
 
+    pub(crate) async fn quality_sample(model: &str, instruction: &str, input: &str)
+        -> Result<String, String>
+    {
+        let start = Instant::now();
+        let result = Self::polish(input, model, instruction, 12).await;
+        log::info!(target: "voconly::uai_metrics",
+            "[u:ai] quality result={} elapsed_ms={} text_chars={}",
+            result.as_ref().err().map(String::as_str).unwrap_or("passed"),
+            start.elapsed().as_millis(), input.chars().count());
+        result.map(|response| response.text)
+    }
+
     async fn polish(
         text: &str,
         model: &str,

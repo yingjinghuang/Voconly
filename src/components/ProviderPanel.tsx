@@ -5,6 +5,7 @@ import { useCodexHealth } from '../services/codexHealth';
 import { getProviderList, saveProviderConfig } from '../services/llm';
 import { loadConfig, saveConfig } from '../services/config';
 import { createLogger } from '../services/log';
+import PolishComparison from './PolishComparison';
 import ProviderConfigModal from './ProviderConfigModal';
 import { useToast } from './ui/Toast';
 
@@ -138,6 +139,7 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
   const { showToast } = useToast();
   const [providers, setProviders] = useState<ProviderWithConfig[]>([]);
   const [globalModelConfig, setGlobalModelConfig] = useState<GlobalModelConfig | null>(null);
+  const uaiModel = providers.find(p => p.meta.id === 'uai' && p.instance?.enabled)?.instance?.defaultModel;
   const [loading, setLoading] = useState(true);
   const [selectedProvider, setSelectedProvider] = useState<ProviderWithConfig | null>(null);
   const [showProviderModal, setShowProviderModal] = useState(false);
@@ -250,6 +252,8 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
             />
           ))}
       </div>
+
+      {uaiModel && <PolishComparison key={uaiModel} model={uaiModel} />}
 
       {/* Provider Config Modal */}
       {showProviderModal && selectedProvider && (

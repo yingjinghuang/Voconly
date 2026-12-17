@@ -133,6 +133,8 @@
       "outputScriptDesc": "Transcription results output in Simplified Chinese by default, switch to Traditional Chinese if needed",
       "outputScriptZhCN": "Simplified Chinese",
       "outputScriptZhTW": "Traditional Chinese",
+      "rapid": "Faster repeat recording (this session)",
+      "rapidHint": "Keep the microphone open for up to 60 seconds after stopping. Windows shows it in use. Idle audio is discarded. Switching this off releases the idle microphone.",
       "recordingSoundCues": "Recording sound cues",
       "recordingSoundCuesDesc": "Play subtle cues when recording starts, stops, or fails to start",
       "recordingDiagnostic": "Last recording diagnostic",
@@ -602,6 +604,16 @@
       "uai_request": "Check the selected model and text length.",
       "uai_save": "Could not save your settings. Try again."
     }
+  },
+  "quality": {
+    "title": "Compare u:ai and Codex",
+    "hint": "Both services edit the same three Chinese samples with the built-in light polish preset, rotating the order. Tests use each service’s allowance. No recordings, history, personal prompts or dictionary are sent. Your active service stays the same.",
+    "loading": "Loading Codex models…",
+    "models": "Choose one or two Codex models",
+    "summary": "{{ok}}/{{total}} returned · median {{time}}",
+    "note": "Medians exclude failures. Check any terms that changed. Rewording can be valid.",
+    "copy": "Copy results including sample replies",
+    "review": "Check {{terms}}"
   },
   "codexBench": {
     "title": "Compare models and context",

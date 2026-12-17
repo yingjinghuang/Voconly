@@ -1,0 +1,14 @@
+[
+  {
+    "input": "嗯我想问一下这个 API 今天只测了十二次还没测完你觉得可以先把 Codex 的日志发给我吗",
+    "anchors": ["API", "今天", "12", "还没", "Codex", "日志"]
+  },
+  {
+    "input": "那个先别把 GeoData 的作业发给学生啊周二交的是 proposal 周五才交 final 每组三个人",
+    "anchors": ["先别", "GeoData", "学生", "周二", "proposal", "周五", "final", "3"]
+  },
+  {
+    "input": "我觉得这个结果可能跟采样时间有关但现在还不能下结论你能帮我核对一下 Vienna 和 Singapore 的数据吗",
+    "anchors": ["可能", "采样时间", "不能", "Vienna", "Singapore", "数据"]
+  }
+]

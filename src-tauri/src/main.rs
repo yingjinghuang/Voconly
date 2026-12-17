@@ -71,6 +71,7 @@ struct AppState {
     tray: Mutex<Option<TrayIcon>>,
     float_panel_shown: Mutex<bool>,
     audio_capture: Mutex<Option<AudioCapture>>,
+    rapid_recording: AtomicBool,
     // Mutex to serialize clipboard operations (Windows clipboard is single-access)
     clipboard_lock: Mutex<()>,
     // Streaming mode setting (persisted across AudioCapture lifecycle)
@@ -138,6 +139,9 @@ fn record_workflow_timing(app: AppHandle, label: String, duration_ms: u64) -> Re
         .last_recording_diagnostic
         .lock()
         .map_err(|e| e.to_string())?;
+    if matches!(label.as_str(), "shortcut_to_recording_ready_ms" | "prepare_target_ms") {
+        info!(target: "voconly::mic_metrics", "[Mic] {}={}", label, duration_ms);
+    }
     diagnostic.timings.insert(label, duration_ms);
     Ok(())
 }
@@ -1513,10 +1517,34 @@ fn prepare_recording_target(app: AppHandle) -> Result<bool, String> {
     }
 }
 
-/// Start VAD-based recording
+// Standby is opt-in for this app session only. Turning it off releases any
+// idle stream immediately without interrupting an active recording.
 #[tauri::command]
-async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), String> {
-    let start_time = std::time::Instant::now();
+async fn rapid_recording(app: AppHandle, enabled: Option<bool>) -> Result<bool, String> {
+    let state = app.state::<AppState>();
+    if let Some(value) = enabled {
+        state.rapid_recording.store(value, Ordering::Release);
+        if !value {
+            let mut slot = state.audio_capture.lock().map_err(|e| e.to_string())?;
+            if !*state.is_recording.lock().map_err(|e| e.to_string())? {
+                if let Some(capture) = slot.as_mut() {
+                    capture.close().map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
+    Ok(state.rapid_recording.load(Ordering::Acquire))
+}
+
+#[tauri::command]
+async fn start_vad_recording(app: AppHandle, scene_id: String, start_cue: Option<bool>) -> Result<(), String> {
+    let started = Instant::now();
+    tauri::async_runtime::spawn_blocking(move || {
+        start_capture(app, scene_id, started, start_cue.unwrap_or(false))
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cue: bool) -> Result<(), String> {
 
     #[cfg(windows)]
     {
@@ -1555,8 +1583,10 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
     let state = app.state::<AppState>();
 
     // Get or create audio capture
-    let get_capture_start = std::time::Instant::now();
     let mut capture_guard = state.audio_capture.lock().map_err(|e| e.to_string())?;
+    if *state.is_recording.lock().map_err(|e| e.to_string())? {
+        return Err("A recording is already active".to_string());
+    }
     info!("[TIMING] [Main] 获取/创建 AudioCapture 前 - elapsed: {}ms", start_time.elapsed().as_millis());
 
     // Keep the whole open/configure/start sequence inside a Result-producing scope.
@@ -1584,9 +1614,10 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
 
         let open_start = std::time::Instant::now();
         info!("[TIMING] [Main] 调用 capture.open() 前 - elapsed: {}ms", start_time.elapsed().as_millis());
-        capture
+        let reused = capture
             .open()
             .map_err(|e| format!("Failed to open microphone: {}", e))?;
+        let open_ms = open_start.elapsed().as_millis() as u64;
         info!("[TIMING] [Main] 调用 capture.open() 后 - elapsed: {}ms (open耗时: {}ms)", start_time.elapsed().as_millis(), open_start.elapsed().as_millis());
         update_recording_diagnostic(
             &app,
@@ -1601,11 +1632,31 @@ async fn start_vad_recording(app: AppHandle, scene_id: String) -> Result<(), Str
                 .map_err(|e| format!("Failed to set streaming mode: {}", e))?;
         }
 
-        let record_start = std::time::Instant::now();
+        // Open the device in parallel with the tone. The callback discards
+        // samples until the worker explicitly arms a new recording.
+        let guard = if start_cue { Duration::from_millis(155) } else { Duration::ZERO };
+        let remaining = guard.saturating_sub(start_time.elapsed());
+        if !remaining.is_zero() {
+            std::thread::sleep(remaining);
+        }
+        let record_start = Instant::now();
         info!("[TIMING] [Main] 调用 capture.start() 前 - elapsed: {}ms", start_time.elapsed().as_millis());
         capture
             .start(&scene_id)
             .map_err(|e| format!("Failed to start recording: {}", e))?;
+        let ack_ms = record_start.elapsed().as_millis() as u64;
+        let guard_ms = remaining.as_millis() as u64;
+        info!(target: "voconly::mic_metrics",
+            "[Mic] mode={} open_ms={} cue_guard_ms={} worker_ack_ms={} backend_ms={}",
+            if reused { "warm" } else { "cold" }, open_ms, guard_ms, ack_ms, start_time.elapsed().as_millis());
+        if let Ok(mut status) = state.last_recording_diagnostic.lock() {
+            for (key, value) in [
+                (if reused { "warm_open_ms" } else { "cold_open_ms" }, open_ms),
+                ("cue_guard_ms", guard_ms), ("worker_ack_ms", ack_ms),
+            ] {
+                status.timings.insert(key.to_string(), value);
+            }
+        }
         info!("[TIMING] [Main] 调用 capture.start() 后 - elapsed: {}ms (start耗时: {}ms)", start_time.elapsed().as_millis(), record_start.elapsed().as_millis());
         Ok(())
     })();
@@ -1670,7 +1721,7 @@ async fn set_streaming_mode(app: AppHandle, enabled: bool) -> Result<(), String>
 
     // Apply to existing AudioCapture if available
     let capture_guard = state.audio_capture.lock().map_err(|e| e.to_string())?;
-    if let Some(capture) = capture_guard.as_ref() {
+    if let Some(capture) = capture_guard.as_ref().filter(|c| c.is_open()) {
         capture
             .set_streaming_mode(enabled)
             .map_err(|e| format!("Failed to set streaming mode: {}", e))?;
@@ -1750,9 +1801,13 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
         if samples_result.is_err() {
             let _ = capture.cancel();
         }
-        let close_result = capture
-            .close()
-            .map_err(|e| format!("Failed to close microphone: {}", e));
+        let standby = samples_result.is_ok() && state.rapid_recording.load(Ordering::Acquire);
+        let close_result = if standby {
+            info!(target: "voconly::mic_metrics", "[Mic] standby_seconds=60");
+            Ok(())
+        } else {
+            capture.close().map_err(|e| format!("Failed to close microphone: {}", e))
+        };
 
         (samples_result, close_result)
     };
@@ -1779,7 +1834,7 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
 
     let samples = samples_result?;
     close_result?;
-    info!("[Capture] Microphone stream closed");
+    info!("[Capture] Recording stopped");
     info!(
         "[Capture] capture.stop() returned {} samples",
         samples.len()
@@ -2335,6 +2390,7 @@ fn main() {
             tray: Mutex::new(None),
             float_panel_shown: Mutex::new(false),
             audio_capture: Mutex::new(None),
+            rapid_recording: AtomicBool::new(false),
             clipboard_lock: Mutex::new(()),
             streaming_mode: Mutex::new(true), // 分段转录默认值，实际值从配置读取
             esc_cancel_registered: Mutex::new(false),
@@ -2419,6 +2475,7 @@ fn main() {
             set_streaming_mode,
             preinit_audio_capture,
             get_recording_diagnostic,
+            rapid_recording,
             record_workflow_timing,
             // ESC cancel shortcut commands
             register_esc_cancel,
@@ -2468,6 +2525,7 @@ fn main() {
             commands::llm::check_provider_connection,
             commands::llm::codex_start_chatgpt_login,
             commands::llm::codex_test_polishing,
+            commands::llm::compare_polish_sample,
             commands::llm::uai_list_models,
             // Provider model cache commands
             commands::llm::get_cached_provider_models,

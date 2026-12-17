@@ -49,6 +49,21 @@ function tone(
   oscillator.stop(startAt + durationMs / 1000 + 0.01);
 }
 
+// Do not queue a delayed tone if Windows wakes the audio output too late.
+// Native recording waits 155 ms from dispatch (30 + 5 + 82 + 35 ms).
+export async function scheduleStartCue(): Promise<void> {
+  const started = performance.now();
+  try {
+    const ctx = getContext();
+    if (ctx.state === 'suspended') await ctx.resume();
+    if (ctx.state === 'running' && performance.now() - started <= 30) {
+      tone(ctx, ctx.currentTime + 0.005, 82, 520, 760);
+    }
+  } catch (error) {
+    log.warn(`Failed to schedule start cue: ${String(error)}`);
+  }
+}
+
 /**
  * Play a deliberately subtle recording-state cue.
  *

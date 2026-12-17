@@ -516,7 +516,7 @@ export default {
  * This uses Silero VAD to detect voice activity and filter silence
  * @param sceneId - The scene ID for transcription configuration
  */
-export async function startVadRecording(sceneId?: string): Promise<boolean> {
+export async function startVadRecording(sceneId?: string, startCue = false): Promise<boolean> {
   const startTime = performance.now();
   console.log(`[TIMING] [Audio] startVadRecording() 入口 - at: ${Date.now()}ms (from start: 0ms)`);
 
@@ -534,7 +534,7 @@ export async function startVadRecording(sceneId?: string): Promise<boolean> {
         `[TIMING] [Audio] invoke('start_vad_recording') attempt=${attempt + 1} 调用前 - elapsed: ${performance.now() - startTime}ms`,
       );
       const invokeStart = performance.now();
-      await invoke('start_vad_recording', { sceneId });
+      await invoke('start_vad_recording', { sceneId, startCue: startCue && attempt === 0 });
       const invokeEnd = performance.now();
       console.log(
         `[TIMING] [Audio] invoke('start_vad_recording') attempt=${attempt + 1} 调用后 - elapsed: ${performance.now() - startTime}ms (invoke耗时: ${invokeEnd - invokeStart}ms)`,

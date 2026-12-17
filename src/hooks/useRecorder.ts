@@ -10,7 +10,7 @@ import {
 } from '../services/audio';
 import { createLogger } from '../services/log';
 import { invoke } from '../utils/tauri';
-import { playRecordingCue } from '../services/recordingCues';
+import { playRecordingCue, scheduleStartCue } from '../services/recordingCues';
 
 // 创建日志记录器
 const log = createLogger('Recorder');
@@ -125,7 +125,8 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
         log.warn(`Failed to prepare recording target; start command will fall back: ${error}`);
       }
 
-      if (soundCuesEnabled) {
+      const targetMs = Math.round(performance.now() - startTime);
+      if (soundCuesEnabled && !useVad) {
         await playRecordingCue('start');
         // Keep a small safety gap so the cue cannot become the first microphone frame.
         await new Promise(resolve => window.setTimeout(resolve, 35));
@@ -135,7 +136,8 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
         // Use VAD-based recording from Rust backend
         console.log(`[TIMING] [Recorder] 调用 startVadRecording 前 - elapsed: ${performance.now() - startTime}ms`);
         const invokeStart = performance.now();
-        const success = await startVadRecording(effectiveSceneId);
+        if (soundCuesEnabled) void scheduleStartCue();
+        const success = await startVadRecording(effectiveSceneId, soundCuesEnabled);
         const invokeEnd = performance.now();
         console.log(`[TIMING] [Recorder] 调用 startVadRecording 后 - elapsed: ${performance.now() - startTime}ms (invoke耗时: ${invokeEnd - invokeStart}ms)`);
 
@@ -155,6 +157,9 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
           label: 'shortcut_to_recording_ready_ms',
           durationMs: Math.round(performance.now() - startTime),
         }).catch((error) => log.warn(`Failed to persist recording startup timing: ${error}`));
+        void invoke('record_workflow_timing', {
+          label: 'prepare_target_ms', durationMs: targetMs,
+        }).catch(() => undefined);
         log.debug('Recording started successfully');
         onRecordingStartedRef.current?.();
         return true;
