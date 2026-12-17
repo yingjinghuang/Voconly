@@ -517,7 +517,7 @@ impl AudioCapture {
                     first_callback_wait.elapsed().as_millis()
                 );
 
-                info!(target: "voconly::mic_metrics",
+                log::info!(target: "voconly::mic_metrics",
                     "[Mic] format_ms={} build_ms={} play_ms={} callback_ms={}",
                     build.duration_since(setup).as_millis(), play.duration_since(build).as_millis(),
                     first_callback_wait.duration_since(play).as_millis(), first_callback_wait.elapsed().as_millis());
