@@ -561,8 +561,32 @@
     "add": "Add",
     "close": "Close"
   },
+  "codexCheck": {
+    "missing": "{{model}} is missing from this list. Choose another model.",
+    "test": "Test polishing",
+    "testOnly": "Test only",
+    "testAndSave": "Test and save",
+    "retry": "Test again",
+    "checking": "Testing polishing (up to 12 s)…",
+    "testing": "Testing",
+    "lastPassed": "Last run passed",
+    "lastFailed": "Last run failed",
+    "passed": "Polishing test passed in {{ms}} ms",
+    "hint": "The selected model polishes a fixed sample with a 12-second limit. This uses a small amount of your Codex allowance. No audio or dictation is sent.",
+    "errors": {
+      "busy": "Codex is busy. Try again when the current request finishes.",
+      "timeout": "Codex timed out. Check your network or proxy and try again.",
+      "limit": "Codex reached a usage or rate limit. Try again later.",
+      "login": "Codex needs a valid ChatGPT login. Sign in again under AI Services.",
+      "model": "The selected model is unavailable for this account. Refresh the list or choose another model.",
+      "network": "Cannot connect to Codex. Check your network and proxy settings.",
+      "runtime": "Cannot start or communicate with local Codex. Check the installation and restart Codex.",
+      "output": "Codex did not return the expected text. Try again or choose another model.",
+      "unknown": "Codex could not complete the request. Retry or check the app logs for details."
+    }
+  },
   "provider": {
-    "codexDescription": "Codex polishes the recognized text using your ChatGPT account, without an API key. Speech recognition still uses the recognition model selected on the home screen.",
+    "codexDescription": "Local Codex uses your ChatGPT account to polish text. No API key is required.",
     "codexStarting": "Connecting to Codex…",
     "codexConnect": "Connect your ChatGPT account",
     "codexLoginHint": "Complete sign-in in your browser. Codex runs in the background; no terminal interaction is needed.",

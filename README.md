@@ -83,6 +83,23 @@ current application
 
 The OpenAI API key used for API ASR and the ChatGPT/Codex login used for polishing are independent credentials.
 
+### Test Codex polishing
+
+In **AI Services → Codex**, select a model and choose **Test and save**. Voconly
+checks the ChatGPT login and model list, then asks that model to capitalize and
+punctuate a fixed sample. A failed test leaves the previous configuration in
+place. **Test only** displays the result and elapsed time without saving.
+
+For an existing setup, use **Home → Polishing → Test polishing**. The test
+has a 12-second timeout and uses a small amount of Codex allowance. It sends
+no dictation, audio or dictionary entries. It never types into the active app
+or adds the sample to history. Home shows the last result for that model in
+this session, including failures during voice typing.
+
+Normal dictation takes priority over a running test and sends no extra test
+request. The existing 45-second polishing timeout and raw-text fallback still
+apply if service availability changes after a successful test.
+
 ## API diagnostics
 
 If API speech recognition fails, the home page keeps a persistent **API speech recognition issue** card. It records:

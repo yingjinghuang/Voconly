@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Scene, GlobalModelConfig, AsrApiConfig, AsrApiIssue } from '../types';
+import { checkCodex, useCodexHealth } from '../services/codexHealth';
+import { testCodexPolishing } from '../services/llm';
 import { getFullStats, type FullStats } from '../services/history';
 import { ACTIVITY_WEEKS, TYPING_BASELINE, activityLevel, activityWeeks, dateFromKey, localDateKey, outputMetrics } from '../utils/homeStats';
 import { getSceneNameFromPromptType } from '../utils/i18n';
@@ -246,6 +248,14 @@ export default function HomePanelV2({
   const asrReady = Boolean(asrApi?.enabled && asrApi?.baseUrl?.trim() && asrApi?.model?.trim());
   const llm = globalModelConfig?.llm;
   const llmReady = Boolean(llm?.providerId && llm?.model && llm?.enabled !== false);
+  const codexModel = llmReady && llm?.providerId === 'codex' ? llm.model : undefined;
+  const checking = useCodexHealth(state => state.checking);
+  const recent = useCodexHealth(state => codexModel ? state.results.get(codexModel) : undefined);
+  const probing = !!codexModel && checking === codexModel;
+  const polishStatus = !llmReady ? 'personalHome.notConfigured'
+    : probing ? 'codexCheck.testing'
+    : !recent ? 'personalHome.configured'
+    : recent.problem ? 'codexCheck.lastFailed' : 'codexCheck.lastPassed';
   const fullNumber = new Intl.NumberFormat(i18n.language);
   const compactNumber = new Intl.NumberFormat(i18n.language, { notation: 'compact', maximumFractionDigits: 1 });
   const formatDuration = (seconds: number) => {
@@ -340,8 +350,26 @@ export default function HomePanelV2({
               tone={asrApiIssue ? 'error' : asrReady ? 'ok' : 'idle'} onClick={onNavigateToAsrSettings} />
             <div className="mx-2.5 border-t border-gray-100" />
             <ServiceStatus label={t('personalHome.polishLlm')} model={llmReady ? `${llm?.providerId} · ${llm?.model}` : undefined}
-              status={t(llmReady ? 'personalHome.configured' : 'personalHome.notConfigured')}
-              tone={llmReady ? 'ok' : 'idle'} onClick={onNavigateToLlmSettings} />
+              status={t(polishStatus)}
+              tone={!llmReady || probing || (codexModel && !recent) ? 'idle' : recent?.problem ? 'error' : 'ok'}
+              onClick={onNavigateToLlmSettings} />
+            {codexModel && (
+              <div className="px-2.5 pb-2 text-xs">
+                <div role="status" aria-live="polite">
+                  {!probing && recent?.problem && (
+                    <p className="mb-1.5 leading-relaxed text-red-700">{t(`codexCheck.errors.${recent.problem}`)}</p>
+                  )}
+                  {!probing && recent?.elapsedMs !== undefined && (
+                    <p className="mb-1.5 text-gray-500">{t('codexCheck.passed', { ms: recent.elapsedMs })}</p>
+                  )}
+                </div>
+                <button type="button" disabled={!!checking} title={t('codexCheck.hint')}
+                  className="font-medium text-gray-700 underline underline-offset-2 disabled:opacity-50"
+                  onClick={() => checkCodex(codexModel, testCodexPolishing)}>
+                  {t(probing ? 'codexCheck.checking' : 'codexCheck.test')}
+                </button>
+              </div>
+            )}
           </section>
         </aside>
       </div>

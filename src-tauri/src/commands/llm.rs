@@ -895,6 +895,14 @@ pub async fn codex_start_chatgpt_login() -> Result<String, String> {
     crate::llm::start_chatgpt_login().await
 }
 
+/// Test the selected model before saving, without touching user data or history.
+#[tauri::command]
+pub async fn codex_test_polishing(model: String) -> Result<u64, String> {
+    let start = Instant::now();
+    crate::llm::CodexProvider::test_polishing(&model).await?;
+    Ok(start.elapsed().as_millis() as u64)
+}
+
 // ============== Provider 管理命令 ==============
 
 /// Provider 列表响应（包含配置状态）
@@ -1046,7 +1054,10 @@ pub async fn check_provider_connection(
     let service = LlmService::from_provider_instance(LlmConfig::default(), meta.clone(), instance)?;
 
     let available = service.health_check().await?;
-    let models = if available {
+    let models = if available && provider_id == "codex" {
+        // Keep discovery failures distinct from an empty model list.
+        service.list_models().await?
+    } else if available {
         service.list_models().await.unwrap_or_default()
     } else {
         vec![]

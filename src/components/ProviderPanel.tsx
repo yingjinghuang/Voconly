@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ProviderWithConfig, GlobalModelConfig, AppConfig } from '../types';
+import { useCodexHealth } from '../services/codexHealth';
 import { getProviderList, saveProviderConfig } from '../services/llm';
 import { loadConfig, saveConfig } from '../services/config';
 import { createLogger } from '../services/log';
@@ -166,8 +167,8 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
   const handleProviderSelect = async (providerId: string) => {
     const provider = providers.find(p => p.meta.id === providerId);
 
-    // If provider is not configured, open config modal instead
-    if (!provider?.instance?.enabled) {
+    // A saved Codex account and model list alone cannot verify a working turn.
+    if (providerId === 'codex' || !provider?.instance?.enabled) {
       handleProviderConfigure(providerId);
       return;
     }
@@ -259,6 +260,8 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
             setSelectedProvider(null);
           }}
           onSave={async (providerId, instance) => {
+            const checkedMs = providerId === 'codex' && instance.defaultModel
+              ? useCodexHealth.getState().results.get(instance.defaultModel)?.elapsedMs : undefined;
             await saveProviderConfig(providerId, instance);
             const list = await getProviderList();
             setProviders(list);
@@ -284,7 +287,8 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
             showToast({
               type: 'success',
               title: t('modelConfig.providerSaved'),
-              description: selectedProvider.meta.label,
+              description: checkedMs === undefined ? selectedProvider.meta.label
+                : t('codexCheck.passed', { ms: checkedMs }),
             });
           }}
         />

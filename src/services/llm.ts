@@ -314,6 +314,11 @@ export async function startCodexChatgptLogin(): Promise<string> {
   return invoke<string>('codex_start_chatgpt_login');
 }
 
+/** Returns the elapsed time in milliseconds for a verified, fixed sample. */
+export async function testCodexPolishing(model: string): Promise<number> {
+  return invoke<number>('codex_test_polishing', { model });
+}
+
 // ============== Provider 模型缓存 API ==============
 
 /**
@@ -356,6 +361,7 @@ export default {
   fetchProviderModels,
   checkProviderConnection,
   startCodexChatgptLogin,
+  testCodexPolishing,
   // Provider model cache
   getCachedProviderModels,
   refreshProviderModels,

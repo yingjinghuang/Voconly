@@ -5,6 +5,7 @@
 //! local Codex installation, so ChatGPT-plan users do not need an API key.
 
 use async_trait::async_trait;
+use futures_util::future::{select, Either};
 use log::{debug, info, warn};
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
@@ -14,7 +15,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, Notify};
 use tokio::time::timeout;
 
 use super::super::config::LlmConfig;
@@ -25,8 +26,14 @@ const REQUEST_TIMEOUT_SECS: u64 = 10;
 const LOCK_TIMEOUT_SECS: u64 = 3;
 // Includes startup and the account check, not just model generation.
 const PROCESS_TIMEOUT_SECS: u64 = 45;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
+const PROBE_INPUT: &str = "the meeting starts at nine";
+const PROBE_INSTRUCTION: &str =
+    "Capitalize the first letter and add a final period. Make no other changes.";
+const PROBE_EXPECTED: &str = "The meeting starts at nine.";
 const DEFAULT_MODEL: &str = "default";
 
+static POLISH_REQUESTED: Notify = Notify::const_new();
 static APP_SERVER: OnceLock<Mutex<Option<CodexAppServer>>> = OnceLock::new();
 
 fn app_server_slot() -> &'static Mutex<Option<CodexAppServer>> {
@@ -431,6 +438,14 @@ impl CodexAppServer {
         transform_instruction: &str,
         model: &str,
     ) -> Result<String, String> {
+        // Check every turn, including probes, in case another client switched
+        // the login after model discovery. Never fall back to API-key billing.
+        if self.account_type().await?.as_deref() != Some("chatgpt") {
+            return Err(
+                "Codex is not authenticated with ChatGPT. Sign in with ChatGPT in Voconly before using this provider."
+                    .to_string(),
+            );
+        }
         let runtime_dir = CodexProvider::runtime_dir();
         let developer_instructions =
             CodexProvider::build_developer_instructions(transform_instruction);
@@ -694,6 +709,53 @@ impl CodexProvider {
             .ok_or_else(|| "Codex app-server is unavailable".to_string())
     }
 
+    /// Exercise the same account, model, protocol and output parser as dictation.
+    /// The caller can only supply a model, never a transcript or a prompt.
+    pub async fn test_polishing(model: &str) -> Result<(), String> {
+        Self::probe(app_server_slot(), model, PROBE_TIMEOUT, &POLISH_REQUESTED).await
+    }
+
+    async fn probe(
+        slot: &Mutex<Option<CodexAppServer>>,
+        model: &str,
+        budget: Duration,
+        interrupt: &Notify,
+    ) -> Result<(), String> {
+        if model.trim().is_empty() {
+            return Err("Select a Codex model first".to_string());
+        }
+        // Register before taking the slot so a new dictation can interrupt an
+        // in-flight probe. Dropping the lease also retires its partial stream.
+        let interrupted = std::pin::pin!(interrupt.notified());
+        // A settings check must not queue behind a live dictation.
+        let mut lease = ServerLease {
+            slot: slot
+                .try_lock()
+                .map_err(|_| "Codex is busy with another request".to_string())?,
+            reusable: false,
+        };
+        let output = {
+            let run = std::pin::pin!(timeout(budget, async {
+                let server = Self::ensure_server(&mut lease.slot).await?;
+                server
+                    .transform(PROBE_INPUT, PROBE_INSTRUCTION, model)
+                    .await
+            }));
+            match select(interrupted, run).await {
+                Either::Left(_) => return Err("Codex is busy with another request".to_string()),
+                Either::Right((result, _)) => {
+                    result.map_err(|_| "Codex polishing test timed out".to_string())??
+                }
+            }
+        };
+
+        if output.trim() != PROBE_EXPECTED {
+            return Err("Codex returned an unexpected polishing result".to_string());
+        }
+        lease.reusable = true;
+        Ok(())
+    }
+
     fn build_developer_instructions(transform_instruction: &str) -> String {
         format!(
             "You are a text post-processing engine embedded in a voice typing application.\n\
@@ -786,6 +848,7 @@ impl LlmProvider for CodexProvider {
             });
         }
 
+        POLISH_REQUESTED.notify_waiters();
         let mut lease = match lease_server().await {
             Ok(lease) => lease,
             Err(e) => return Ok(Self::fallback(text, e)),
@@ -798,14 +861,6 @@ impl LlmProvider for CodexProvider {
 
         let result = timeout(Duration::from_secs(PROCESS_TIMEOUT_SECS), async {
             let server = Self::ensure_server(&mut lease.slot).await?;
-            // Check before every turn: never send dictated text using API-key
-            // billing, including when another Codex client changed the login.
-            if server.account_type().await?.as_deref() != Some("chatgpt") {
-                return Err(
-                    "Codex is not authenticated with ChatGPT. Sign in with ChatGPT in Voconly before using this provider."
-                        .to_string(),
-                );
-            }
             server
                 .transform(text, &transform_instruction, &config.provider.model)
                 .await
@@ -937,9 +992,32 @@ mod tests {
                     assert_eq!(request["params"]["sandbox"], "read-only");
                     assert_eq!(request["params"]["ephemeral"], true);
                     assert_eq!(request["params"]["modelProvider"], "openai");
+                    if scenario == "probe" {
+                        assert_eq!(request["params"]["model"], "selected-model");
+                        assert!(request["params"]["developerInstructions"]
+                            .as_str()
+                            .unwrap()
+                            .ends_with(PROBE_INSTRUCTION));
+                    }
                     emit_mock(json!({"id": id, "result": {"thread": {"id": "thread"}}}));
                 }
                 "turn/start" => {
+                    if scenario == "probe" || scenario == "stalled_probe" {
+                        assert_eq!(
+                            request["params"]["input"],
+                            json!([{"type":"text","text":PROBE_INPUT}])
+                        );
+                        emit_mock(json!({"id": id, "result": {"turn": {"id": "turn"}}}));
+                        if scenario == "stalled_probe" {
+                            std::thread::sleep(Duration::from_secs(30));
+                            return;
+                        }
+                        emit_mock(json!({"method": "turn/completed", "params": {
+                            "threadId": "thread", "turn": {"id": "turn", "status": "completed",
+                            "items": [{"type":"agentMessage","id":"answer","text":PROBE_EXPECTED}]}
+                        }}));
+                        continue;
+                    }
                     if scenario == "error" {
                         emit_mock(json!({"id": id, "result": {"turn": {"id": "turn"}}}));
                         emit_mock(json!({"method": "error", "params": {
@@ -1074,6 +1152,90 @@ mod tests {
             assert!(
                 slot.lock().await.is_none(),
                 "cancelled stream must not be reused"
+            );
+        });
+    }
+
+    #[test]
+    fn probe_checks_the_selected_model_and_reuses_the_healthy_server() {
+        runtime().block_on(async {
+            let slot = Mutex::new(Some(mock_server("probe").await));
+            for _ in 0..2 {
+                CodexProvider::probe(
+                    &slot,
+                    "selected-model",
+                    Duration::from_secs(2),
+                    &Notify::new(),
+                )
+                .await
+                .unwrap();
+                assert!(slot.lock().await.is_some());
+            }
+        });
+    }
+
+    #[test]
+    fn probe_rejects_wrong_auth_quota_wrong_output_and_stalled_turns() {
+        runtime().block_on(async {
+            for (scenario, reason) in [
+                ("api_key", "ChatGPT"),
+                ("error", "usage limit"),
+                ("transform", "unexpected polishing result"),
+                ("stalled_probe", "test timed out"),
+            ] {
+                let slot = Mutex::new(Some(mock_server(scenario).await));
+                let error = CodexProvider::probe(
+                    &slot,
+                    "selected-model",
+                    Duration::from_millis(750),
+                    &Notify::new(),
+                )
+                .await
+                .unwrap_err();
+                assert!(error.contains(reason), "{}: {}", scenario, error);
+                assert!(slot.lock().await.is_none());
+            }
+        });
+    }
+
+    #[test]
+    fn dictation_interrupts_a_stalled_probe_and_releases_the_slot() {
+        runtime().block_on(async {
+            let slot = Mutex::new(Some(mock_server("stalled_probe").await));
+            let interrupt = Notify::new();
+            let request = async {
+                tokio::task::yield_now().await;
+                assert!(slot.try_lock().is_err());
+                interrupt.notify_waiters();
+            };
+            let probe = CodexProvider::probe(&slot, "selected-model", PROBE_TIMEOUT, &interrupt);
+            let (_, result) = timeout(
+                Duration::from_secs(2),
+                futures_util::future::join(request, probe),
+            )
+            .await
+            .unwrap();
+            assert!(result.unwrap_err().contains("busy"));
+            assert!(slot.try_lock().unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn probe_skips_an_occupied_server_and_refuses_a_blank_model() {
+        runtime().block_on(async {
+            let slot = Mutex::new(None);
+            assert!(
+                CodexProvider::probe(&slot, " ", PROBE_TIMEOUT, &Notify::new())
+                    .await
+                    .unwrap_err()
+                    .contains("model")
+            );
+            let _guard = slot.lock().await;
+            assert!(
+                CodexProvider::probe(&slot, "selected-model", PROBE_TIMEOUT, &Notify::new())
+                    .await
+                    .unwrap_err()
+                    .contains("busy")
             );
         });
     }

@@ -560,8 +560,32 @@
     "add": "添加",
     "close": "关闭"
   },
+  "codexCheck": {
+    "missing": "当前模型列表里没有 {{model}}，请重新选择。",
+    "test": "测试润色",
+    "testOnly": "仅测试",
+    "testAndSave": "测试并保存",
+    "retry": "重新测试",
+    "checking": "正在测试润色，最多 12 秒…",
+    "testing": "测试中",
+    "lastPassed": "上次成功",
+    "lastFailed": "上次失败",
+    "passed": "润色测试通过，用时 {{ms}} 毫秒",
+    "hint": "用所选模型润色一句固定样例，最多等 12 秒。测试会使用少量 Codex 额度，不会发送录音或听写内容。",
+    "errors": {
+      "busy": "Codex 正在处理其他请求，请稍后重试。",
+      "timeout": "Codex 响应超时。请检查网络或代理后重试。",
+      "limit": "Codex 已达使用上限或请求过于频繁，请稍后重试。",
+      "login": "Codex 需要有效的 ChatGPT 登录。请在「AI 服务」中重新登录。",
+      "model": "当前账号无法使用所选模型。请刷新模型列表或改选其他模型。",
+      "network": "无法连接到 Codex 服务。请检查网络和代理设置。",
+      "runtime": "本机 Codex 启动或通信失败。请检查安装并重启 Codex。",
+      "output": "Codex 未返回预期的润色结果。请重试或更换模型。",
+      "unknown": "Codex 未能完成请求。请重试，或在应用日志中查看错误详情。"
+    }
+  },
   "provider": {
-    "codexDescription": "Codex 负责润色已经识别出的文字，使用你的 ChatGPT 账号，无需填写 API Key。语音识别仍使用首页所选的识别模型。",
+    "codexDescription": "本机 Codex 使用你的 ChatGPT 账号润色文字，无需填写 API Key。",
     "codexStarting": "正在连接 Codex…",
     "codexConnect": "连接 ChatGPT 账号",
     "codexLoginHint": "请在浏览器中完成登录；Codex 会在后台运行，无需操作终端。",

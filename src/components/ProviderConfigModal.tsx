@@ -5,7 +5,9 @@ import {
   checkProviderConnection,
   fetchProviderModels,
   startCodexChatgptLogin,
+  testCodexPolishing,
 } from '../services/llm';
+import { checkCodex, codexProblem, recordCodexResult, useCodexHealth, type CodexResult } from '../services/codexHealth';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { createLogger } from '../services/log';
 import Select from './ui/Select';
@@ -56,6 +58,10 @@ export default function ProviderConfigModal({
   );
   const [saving, setSaving] = useState(false);
   const [codexLoggingIn, setCodexLoggingIn] = useState(false);
+  const [probe, setProbe] = useState<CodexResult | null>(null);
+  const checking = useCodexHealth(state => isCodex && !!state.checking);
+  const lastResult = useCodexHealth(state => state.results.get(selectedModel));
+  const passed = probe !== null && probe === lastResult && probe.model === selectedModel && !probe.problem;
   const connectionInFlight = useRef(false);
   const mounted = useRef(true);
 
@@ -63,6 +69,13 @@ export default function ProviderConfigModal({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+
+  // A previous test, model selection or login must never authorize a later save.
+  useEffect(() => {
+    if (!passed) return;
+    const timer = window.setTimeout(() => setProbe(null), 60_000);
+    return () => window.clearTimeout(timer);
+  }, [passed, probe]);
 
   // API key validation error
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
@@ -158,6 +171,33 @@ export default function ProviderConfigModal({
     setIsApiKeyDirty(true);
   };
 
+  const connectionError = (error: unknown) => {
+    if (!mounted.current) return;
+    setTestResult('error');
+    if (!isCodex) {
+      setTestError(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    const problem = codexProblem(error);
+    setTestError(t(`codexCheck.errors.${problem}`));
+    if (selectedModel) recordCodexResult({ model: selectedModel, problem });
+  };
+
+  const showModels = (models: string[]) => {
+    if (isCodex && !models.length) {
+      connectionError('Codex returned no available models');
+      return;
+    }
+    setTestResult('success');
+    setAvailableModels(models);
+    // Never quietly substitute another model when a saved one disappears.
+    if (isCodex && selectedModel && !models.includes(selectedModel)) {
+      recordCodexResult({ model: selectedModel, problem: 'model' });
+    } else if (!selectedModel && models[0]) {
+      setSelectedModel(models[0]);
+    }
+  };
+
   // Test connection and fetch models
   const handleConnect = async () => {
     // Validate
@@ -170,7 +210,8 @@ export default function ProviderConfigModal({
       return;
     }
 
-    if (connectionInFlight.current || codexLoggingIn) return;
+    if (connectionInFlight.current || codexLoggingIn || saving) return;
+    setProbe(null);
     connectionInFlight.current = true;
     setTesting(true);
     setTestResult(null);
@@ -187,28 +228,14 @@ export default function ProviderConfigModal({
         (meta.requiresApiKey || meta.id === 'custom') ? apiKey : undefined
       );
 
+      if (!mounted.current) return;
       if (result.available) {
-        if (isCodex && !result.models?.length) {
-          setTestResult('error');
-          setTestError(t('provider.noModelsFound'));
-          return;
-        }
-        setTestResult('success');
-        // 保存获取到的模型列表
-        if (result.models && result.models.length > 0) {
-          setAvailableModels(result.models);
-          // 默认选择第一个模型
-          if ((!selectedModel || (isCodex && !result.models.includes(selectedModel))) && result.models[0]) {
-            setSelectedModel(result.models[0]);
-          }
-        }
+        showModels(result.models || []);
       } else {
-        setTestResult('error');
-        setTestError(result.error || t('provider.connectionFailed'));
+        connectionError(result.error || t('provider.connectionFailed'));
       }
     } catch (err) {
-      setTestResult('error');
-      setTestError(err instanceof Error ? err.message : String(err));
+      connectionError(err);
     } finally {
       connectionInFlight.current = false;
       setTesting(false);
@@ -218,7 +245,8 @@ export default function ProviderConfigModal({
   // Start Codex's browser-based ChatGPT login and poll until the app-server
   // observes the authenticated account. No terminal interaction is required.
   const handleCodexLogin = async () => {
-    if (connectionInFlight.current || codexLoggingIn) return;
+    if (connectionInFlight.current || codexLoggingIn || saving) return;
+    setProbe(null);
     setCodexLoggingIn(true);
     setTestResult(null);
     setTestError(null);
@@ -237,20 +265,15 @@ export default function ProviderConfigModal({
           const result = await checkProviderConnection(meta.id, meta.baseUrl, undefined);
           if (!mounted.current) return;
           if (result.available) {
-            if (!result.models?.length) {
-              setTestResult('error');
-              setTestError(t('provider.noModelsFound'));
-              return;
-            }
-            setTestResult('success');
-            setAvailableModels(result.models || []);
-            if (result.models?.[0] && (!selectedModel || !result.models.includes(selectedModel))) {
-              setSelectedModel(result.models[0]);
-            }
+            showModels(result.models || []);
             return;
           }
-        } catch {
-          // Login may still be in progress; continue polling.
+        } catch (error) {
+          // Only a missing login merits another poll. Surface other failures now.
+          if (codexProblem(error) !== 'login') {
+            connectionError(error);
+            return;
+          }
         }
       }
 
@@ -259,8 +282,7 @@ export default function ProviderConfigModal({
         setTestError(t('provider.codexSignInPending'));
       }
     } catch (err) {
-      setTestResult('error');
-      setTestError(err instanceof Error ? err.message : String(err));
+      connectionError(err);
     } finally {
       setCodexLoggingIn(false);
     }
@@ -276,11 +298,23 @@ export default function ProviderConfigModal({
     await loadModelsFromProvider();
   };
 
-  // Save config
+  const canTest = isCodex && testResult === 'success' && availableModels.includes(selectedModel)
+    && !testing && !checking && !codexLoggingIn && !saving;
+
+  const runProbe = async () => {
+    if (!canTest) return false;
+    setProbe(null);
+    const result = await checkCodex(selectedModel, testCodexPolishing);
+    if (!mounted.current || !result) return false;
+    setProbe(result);
+    return !result.problem;
+  };
+
   const handleSave = async () => {
-    // 必须选择模型
-    if (!selectedModel || (isCodex && (testResult !== 'success' || !availableModels.includes(selectedModel)))) {
-      return;
+    if (!selectedModel || saving) return;
+    if (isCodex) {
+      if (!canTest) return;
+      if (!passed && !(await runProbe())) return;
     }
 
     setSaving(true);
@@ -428,11 +462,9 @@ export default function ProviderConfigModal({
                   {meta.icon}
                 </div>
                 <div className="text-center space-y-2 max-w-sm">
-                  <p className="text-sm font-medium text-gray-800">{t('provider.codexConnect')}</p>
-                  <p className="text-xs text-gray-500">
-                    {t('provider.codexLoginHint')}
+                  <p role="alert" className="text-sm text-red-700">
+                    {testError}
                   </p>
-                  {testError && <p className="text-xs text-red-600">{testError}</p>}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -461,10 +493,10 @@ export default function ProviderConfigModal({
                     {t('provider.selectModel')}
                   </label>
                   {/* 已配置时显示刷新按钮 */}
-                  {isConfigured && (
+                  {(isConfigured || isCodex) && (
                     <button
                       onClick={handleRefreshModels}
-                      disabled={testing}
+                      disabled={testing || checking || saving}
                       className="text-xs text-gray-500 hover:text-gray-700 flex items-center gap-1"
                     >
                       <svg className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -477,7 +509,9 @@ export default function ProviderConfigModal({
                 {availableModels.length > 0 ? (
                   <Select
                     value={selectedModel}
-                    onChange={(value) => setSelectedModel(value)}
+                    placeholder={t('provider.selectModel')}
+                    disabled={checking || saving}
+                    onChange={(value) => { setProbe(null); setSelectedModel(value); }}
                     options={availableModels.map((model) => ({
                       id: model,
                       name: model,
@@ -487,6 +521,27 @@ export default function ProviderConfigModal({
                   <div className="text-sm text-gray-500 py-2">
                     {testing ? t('common.loading') : t('provider.noModelsFound')}
                   </div>
+                )}
+              </div>
+            )}
+
+            {isCodex && testResult === 'success' && (
+              <div className="space-y-2 text-xs leading-relaxed">
+                <p className="text-gray-500">{t('codexCheck.hint')}</p>
+                <div role="status" aria-live="polite">
+                  {selectedModel && !availableModels.includes(selectedModel) && (
+                    <span className="text-amber-700">{t('codexCheck.missing', { model: selectedModel })}</span>
+                  )}
+                  {checking && <span className="text-gray-600">{t('codexCheck.checking')}</span>}
+                  {passed && <span className="text-emerald-700">{t('codexCheck.passed', { ms: probe.elapsedMs })}</span>}
+                  {probe?.problem && (
+                    <span className="text-red-700">{t(`codexCheck.errors.${probe.problem}`)}</span>
+                  )}
+                </div>
+                {probe?.problem === 'login' && (
+                  <button type="button" className="font-medium underline" onClick={handleCodexLogin}>
+                    {t('provider.codexSignIn')}
+                  </button>
                 )}
               </div>
             )}
@@ -578,7 +633,7 @@ export default function ProviderConfigModal({
             </button>
 
             {/* 未配置或 API Key 已修改：显示连接按钮 */}
-            {(isApiKeyDirty || !isConfigured) && testResult !== 'success' && (
+            {!isCodex && (isApiKeyDirty || !isConfigured) && testResult !== 'success' && (
               <button
                 onClick={handleConnect}
                 disabled={testing || codexLoggingIn || (meta.requiresApiKey && !apiKey.trim())}
@@ -587,24 +642,19 @@ export default function ProviderConfigModal({
                 {testing ? t('provider.connecting') : t('provider.connect')}
               </button>
             )}
-            {/* 首次配置成功或修改 API Key 后连接成功：显示保存 */}
-            {(isApiKeyDirty || !isConfigured) && testResult === 'success' && (
-              <button
-                onClick={handleSave}
-                disabled={saving || !selectedModel || (isCodex && (testing || codexLoggingIn || testResult !== 'success' || !availableModels.includes(selectedModel)))}
-                className="px-4 py-2 bg-gray-900 text-white text-sm font-medium rounded-lg hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                {saving ? t('common.saving') : t('common.save')}
+            {isCodex && testResult === 'success' && (
+              <button type="button" onClick={runProbe} disabled={!canTest}
+                className="text-sm font-medium text-gray-700 hover:text-gray-900 disabled:opacity-50">
+                {t(probe ? 'codexCheck.retry' : 'codexCheck.testOnly')}
               </button>
             )}
-            {/* 已配置且 API Key 未修改：显示保存 */}
-            {!isApiKeyDirty && isConfigured && (
+            {(testResult === 'success' || (!isCodex && !isApiKeyDirty && isConfigured)) && (
               <button
                 onClick={handleSave}
-                disabled={saving || !selectedModel || (isCodex && (testing || codexLoggingIn || testResult !== 'success' || !availableModels.includes(selectedModel)))}
-                className="px-4 py-2 bg-gray-900 text-white text-sm font-medium rounded-lg hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                disabled={saving || !selectedModel || (isCodex && !canTest)}
+                className="px-4 py-2 bg-gray-900 text-white text-sm font-medium rounded-lg hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {saving ? t('common.saving') : t('common.save')}
+                {t(saving ? 'common.saving' : isCodex && !passed ? 'codexCheck.testAndSave' : 'common.save')}
               </button>
             )}
           </div>

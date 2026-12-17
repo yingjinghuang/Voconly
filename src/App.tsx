@@ -31,6 +31,7 @@ import { addHistoryRecord, loadHistory, clearHistory, deleteHistoryRecord } from
 import { learnDictionaryCorrection } from './services/dictionary';
 import { checkModelExists } from './services/downloader';
 import { switchAsrModel } from './services/whisper';
+import { codexProblem, recordCodexResult } from './services/codexHealth';
 import { processTextForSceneWithProgress } from './services/llm';
 import { preinitAudioCapture, checkMicrophonePermission, requestMicrophonePermission } from './services/audio';
 import { createLogger } from './services/log';
@@ -1336,6 +1337,7 @@ function App() {
 
       // 只有配置了 LLM 且未双击跳过才调用处理流程
       if (hasLlmProfile && !shouldSkipLlm) {
+        const codexModel = config?.globalModelConfig?.llm?.providerId === 'codex' ? llmModelId : undefined;
         try {
           // 获取提示词（前端合并逻辑）
           const defaultPresets = getDefaultPresets(t);
@@ -1371,6 +1373,9 @@ function App() {
           log.debug(`[LLM] Final prompt length: ${finalPrompt?.length || 0} chars`);
 
           const response = await processTextForSceneWithProgress(scene.id, recognizedText, finalPrompt);
+          if (codexModel) {
+            recordCodexResult({ model: codexModel, problem: response.success ? null : codexProblem(response.error) });
+          }
           if (response.success) {
             llmResult = { processed: true, text: response.text };
           } else {
@@ -1410,6 +1415,7 @@ function App() {
             }
           }
         } catch (error) {
+          if (codexModel) recordCodexResult({ model: codexModel, problem: codexProblem(error) });
           log.error(`processTextForSceneWithProgress error: ${error}`);
           llmFailed = true;
 
