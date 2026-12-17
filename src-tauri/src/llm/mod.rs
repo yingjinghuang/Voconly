@@ -2,6 +2,7 @@
 //! 提供文本整理和润色功能，支持多种 LLM Provider
 
 mod config;
+pub(crate) mod light_polish;
 mod progress;
 mod provider;
 mod provider_models_cache;

@@ -68,7 +68,7 @@ jobs:
         run: |
           pnpm build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test tests/home-stats.test.mts
+          node --test tests/home-stats.test.mts src/services/polishComparison.test.mjs
 
       - name: Validate release voice, input and history regressions
         if: env.CODEX_RELEASE_BUILD == 'true'
@@ -83,6 +83,10 @@ jobs:
           cargo test --locked --manifest-path src-tauri/Cargo.toml --bin voconly-tauri audio::realtime::tests -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --bin voconly-tauri text_input::windows::correction_watch_tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib llm::light_polish::tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib llm::providers::uai::tests -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --lib dictionary:: -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

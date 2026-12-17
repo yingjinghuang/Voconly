@@ -1218,7 +1218,6 @@ function App() {
     log.debug(`Starting workflow for scene: ${getSceneDisplayName(scene, t, config?.llmPromptPresets?.customPresets)}`);
 
     const sceneName = getSceneDisplayName(scene, t, config?.llmPromptPresets?.customPresets);
-    let recognizedText = '';
     let closingPanel: Promise<void> | undefined;
 
     // Time tracking
@@ -1288,7 +1287,7 @@ function App() {
         : (config?.globalModelConfig?.asrModel
           ? getFullModelId(config.globalModelConfig.asrModel)
           : '');
-      await showFloatPanelStatus('transcribing', sceneName, undefined, {
+      const asrPanel = showFloatPanelStatus('transcribing', sceneName, undefined, {
         modelId: fullModelId,
         device,
         audioDuration: audioDuration,
@@ -1303,8 +1302,12 @@ function App() {
       log.info('[Streaming] Getting preview text from backend');
 
       // 从后端获取预览文本（已在录音期间实时生成）
-      const snapshot = await invoke<{ text: string; recovery: RecoveryView | null }>('get_dictation_snapshot');
-      recognizedText = snapshot.text;
+      const [snapshot] = await Promise.all([
+        invoke<{ text: string; recovery: RecoveryView | null }>('get_dictation_snapshot'),
+        asrPanel,
+      ]);
+      // Keep ASR immutable for history and the local correction learner.
+      const recognizedText = snapshot.text;
       if (snapshot.recovery) {
         recordTime('等待补转', totalStart, 'stop_to_recovery_ms');
         const item = { ...snapshot.recovery, timestamp: Date.now(),
@@ -1338,10 +1341,11 @@ function App() {
       // ASR 完成，如果有 LLM 配置且未双击跳过，发送更新事件通知 FloatPanel
       // 此时 text_len 已确定，可重新精确预估 LLM 时间
       // 双击跳过 LLM 时，不发送此更新（保持"识别中（跳过LLM）"显示）
+      let polishingPanel: Promise<void> | undefined;
       if (hasLlmProfile && !skipLlm) {
         const actualTextLen = recognizedText.length;
         log.debug(`[ASR Complete] Sending updated text_len=${actualTextLen} to FloatPanel for LLM time re-estimation`);
-        await showFloatPanelStatus('transcribing', sceneName, undefined, {
+        polishingPanel = showFloatPanelStatus('transcribing', sceneName, undefined, {
           modelId: fullModelId,
           device,
           audioDuration: audioDuration,
@@ -1418,7 +1422,10 @@ function App() {
           log.debug(`[LLM] Final prompt length: ${finalPrompt?.length || 0} chars`);
 
           if (trackShortPolish) polishStart = performance.now();
-          const response = await processTextForSceneWithProgress(scene.id, recognizedText, finalPrompt);
+          // Start inference without a UI round trip. Let the status update
+          // finish before showing errors or dismissing the overlay.
+          const response = await processTextForSceneWithProgress(scene.id, recognizedText, finalPrompt)
+            .finally(() => polishingPanel);
           recordPolish(response.success, response.error);
           if (response.success) {
             llmResult = { processed: true, text: response.text };
@@ -1485,7 +1492,6 @@ function App() {
       }
       if (llmResult.processed) {
         log.debug(`LLM processed text length: ${llmResult.text.length} chars`);
-        recognizedText = llmResult.text;
         stepStart = recordTime('LLM 后处理', stepStart, 'asr_to_llm_result_ms');
 
         // Backend records the real LLM timing. Refresh the frontend estimate cache
@@ -1529,7 +1535,6 @@ function App() {
       // Deliver the exact snapshot we checked for gaps. The non-activating
       // overlay can finish animating while native delivery checks the target.
       closingPanel = hideFloatPanelStatus('workflow-complete');
-      const previewText = recognizedText;
       const clearing = invoke('clear_preview_text').catch(() => log.warn('Failed to clear preview'));
 
       let deliveryResult: InputOutcome;
@@ -1541,8 +1546,8 @@ function App() {
         // Delivery errors cannot prove nothing was inserted; never retry with raw text.
       } else {
         // 无 LLM：直接输出预览原文
-        log.info(`[Segment Transcribe] Delivering preview: ${previewText.length} chars`);
-        deliveryResult = await typeTextSafe(previewText);
+        log.info(`[Segment Transcribe] Delivering preview: ${recognizedText.length} chars`);
+        deliveryResult = await typeTextSafe(recognizedText);
       }
       stepStart = recordDelivery(deliveryStarted, llmResult.processed ? 'polished' : 'raw');
       await clearing;
@@ -1553,10 +1558,10 @@ function App() {
       // 重置录音时长
       recordingDurationRef.current = 0;
       // 如果 LLM 处理成功，保存 LLM 结果；否则保存原始识别文本
-      const historyContent = llmResult.processed && llmResult.text ? llmResult.text : previewText;
+      const historyContent = llmResult.processed && llmResult.text ? llmResult.text : recognizedText;
       const wordCount = countWords(historyContent);  // 智能统计：中文按字，英文按词
       // 如果 LLM 处理成功，保存原始文本用于对比
-      const rawContent = llmResult.processed && llmResult.text ? previewText : undefined;
+      const rawContent = llmResult.processed && llmResult.text ? recognizedText : undefined;
       const newRecord = await addHistoryRecord({
         timestamp: Date.now(),
         content: historyContent,

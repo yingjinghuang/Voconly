@@ -69,6 +69,7 @@ fn client() -> Result<&'static Client, String> {
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
+            .pool_idle_timeout(Duration::from_secs(300))
             .build()
             .map_err(|_| ())
     })
@@ -76,7 +77,7 @@ fn client() -> Result<&'static Client, String> {
     .map_err(|_| "uai_network".into())
 }
 
-async fn send(request: RequestBuilder) -> Result<Value, String> {
+async fn send(request: RequestBuilder) -> Result<(Value, u64), String> {
     let started = Instant::now();
     let response = request.send().await.map_err(|error| {
         log::info!(target: "voconly::uai_metrics",
@@ -106,7 +107,7 @@ async fn send(request: RequestBuilder) -> Result<Value, String> {
     if body["success"] == false {
         return Err("uai_response".into());
     }
-    Ok(body)
+    Ok((body, headers.duration_since(started).as_millis() as u64))
 }
 
 fn network_error(error: reqwest::Error) -> String {
@@ -148,6 +149,16 @@ fn request_body(model: &str, instruction: &str, text: &str) -> Value {
         instruction, json!(text)
     );
     json!({ "model": model, "messages": [{ "role": "user", "content": content }] })
+}
+
+// Some gateways omit the model on chat responses. A configured name is
+// not evidence of which model actually answered.
+fn reported_model(body: &Value) -> Option<String> {
+    let data = &body["data"];
+    data["modelName"].as_str().or_else(|| data["model"].as_str())
+        .filter(|model| !model.is_empty() && model.len() <= 100
+            && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b)))
+        .map(str::to_owned)
 }
 
 fn parse_chat(body: &Value) -> Result<LlmResponse, String> {
@@ -195,11 +206,11 @@ impl UaiProvider {
         let request = client()?
             .get(format!("{UAI_BASE}/models"))
             .timeout(Duration::from_secs(10));
-        models(&send(login.authorize(request)?).await?)
+        models(&send(login.authorize(request)?).await?.0)
     }
 
     pub(crate) async fn quality_sample(model: &str, instruction: &str, input: &str)
-        -> Result<String, String>
+        -> Result<(String, Option<String>, Value), String>
     {
         let start = Instant::now();
         let result = Self::polish(input, model, instruction, 12).await;
@@ -207,7 +218,9 @@ impl UaiProvider {
             "[u:ai] quality result={} elapsed_ms={} text_chars={}",
             result.as_ref().err().map(String::as_str).unwrap_or("passed"),
             start.elapsed().as_millis(), input.chars().count());
-        result.map(|response| response.text)
+        result.map(|(response, reported, headers_ms)| {
+            (response.text, reported, json!({"headers_ms": headers_ms, "total_tokens": response.tokens_used}))
+        })
     }
 
     async fn polish(
@@ -215,7 +228,7 @@ impl UaiProvider {
         model: &str,
         instruction: &str,
         timeout: u64,
-    ) -> Result<LlmResponse, String> {
+    ) -> Result<(LlmResponse, Option<String>, u64), String> {
         let started = Instant::now();
         let login = uai_vault::load()?;
         let request = client()?
@@ -225,7 +238,8 @@ impl UaiProvider {
         let request = login.authorize(request)?;
         log::info!(target: "voconly::uai_metrics",
             "[u:ai] chat prepare_ms={}", started.elapsed().as_millis());
-        parse_chat(&send(request).await?)
+        let (body, headers_ms) = send(request).await?;
+        Ok((parse_chat(&body)?, reported_model(&body), headers_ms))
     }
 }
 
@@ -251,7 +265,8 @@ impl LlmProvider for UaiProvider {
         }
         let model = config.provider.model.trim();
         let start = Instant::now();
-        let result = Self::polish(text, model, &instruction, config.provider.timeout_secs).await;
+        let result = Self::polish(text, model, &instruction, config.provider.timeout_secs)
+            .await.map(|(response, _, _)| response);
         let label = if model.len() <= 100
             && model
                 .bytes()
@@ -272,6 +287,14 @@ impl LlmProvider for UaiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_display_a_reported_model_identifier() {
+        assert_eq!(reported_model(&json!({"data":{"modelName":"gpt-6.1-sol"}})).as_deref(), Some("gpt-6.1-sol"));
+        assert_eq!(reported_model(&json!({"data":{"model":"other-model"}})).as_deref(), Some("other-model"));
+        assert_eq!(reported_model(&json!({"data":{"content":"unrelated text"}})), None);
+        assert_eq!(reported_model(&json!({"data":{"model":"bad\nlabel"}})), None);
+    }
 
     fn fake() -> UaiCredentials {
         UaiCredentials {

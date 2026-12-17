@@ -807,8 +807,14 @@ pub fn load_config() -> Result<LoadConfigResult, String> {
     let migrated_cloud_asr = !config.asr_api.enabled;
     config.asr_api.enabled = true;
 
+    // A previous prompt settings save may have materialized the old defaults.
+    // Match only the old built-in slot, never a scene override or custom preset.
+    let migrated_light = config.llm_prompt_presets.as_mut().is_some_and(|presets| {
+        crate::llm::light_polish::upgrade_default(&mut presets.light_polish)
+    });
+
     // 如果发生了迁移，保存配置文件
-    if migrated_model_refs || migrated_prompt_types || migrated_llm_config || migrated_scenes || migrated_cloud_asr {
+    if migrated_light || migrated_model_refs || migrated_prompt_types || migrated_llm_config || migrated_scenes || migrated_cloud_asr {
         log::info!("[Config] Migration occurred, saving updated config");
         let config_content = serde_json::to_string_pretty(&config)
             .map_err(|e| format!("Failed to serialize config: {}", e))?;

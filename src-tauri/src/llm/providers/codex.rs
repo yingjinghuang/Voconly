@@ -185,6 +185,7 @@ fn codex_error_kind(error: &Value) -> &'static str {
 // counts and fixed labels, never RPC payloads, account IDs or dictated text.
 struct TurnTrace {
     model: String,
+    reported_model: Option<String>,
     text_chars: usize,
     compact: bool,
     outcome: &'static str,
@@ -214,6 +215,7 @@ impl TurnTrace {
     fn new(operation: &'static str) -> Self {
         Self {
             model: DEFAULT_MODEL.to_string(),
+            reported_model: None,
             text_chars: 0,
             compact: true,
             outcome: "interrupted",
@@ -755,6 +757,9 @@ impl CodexAppServer {
             .await?;
         if let Some(resolved) = thread_result["model"].as_str() {
             trace.identify_model(resolved);
+            if !resolved.trim().is_empty() && trace.model != "custom" {
+                trace.reported_model = Some(trace.model.clone());
+            }
         }
         let thread_id = thread_result
             .pointer("/thread/id")
@@ -1077,7 +1082,7 @@ impl CodexProvider {
     }
 
     pub(crate) async fn quality_sample(model: &str, input: &str, instruction: &str)
-        -> Result<(String, String), String>
+        -> Result<(String, Option<String>, Value), String>
     {
         Self::probe(app_server_slot(), model, PROBE_TIMEOUT, &POLISH_REQUESTED, true,
             Sample::Quality(input, instruction)).await
@@ -1090,7 +1095,7 @@ impl CodexProvider {
         interrupt: &Notify,
         compact: bool,
         sample: Sample<'_>,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, Option<String>, Value), String> {
         let (input, instruction) = sample.request();
         let mut trace = TurnTrace::new(if matches!(sample, Sample::Quality(..)) {
             "quality"
@@ -1148,7 +1153,18 @@ impl CodexProvider {
         }
         trace.outcome = "passed";
         lease.reusable = true;
-        Ok((output, trace.model.clone()))
+        let timing = json!({
+            "server_ms": trace.server_ms,
+            "account_ms": trace.account_ms,
+            "thread_ms": trace.thread_ms,
+            "accepted_ms": trace.accepted_ms,
+            "first_text_ms": trace.first_text_ms,
+            "retries": trace.retries,
+            "input_tokens": trace.input_tokens,
+            "cached_tokens": trace.cached_tokens,
+            "output_tokens": trace.output_tokens
+        });
+        Ok((output, trace.reported_model.clone(), timing))
     }
 
     fn build_developer_instructions(transform_instruction: &str) -> String {
@@ -1790,10 +1806,12 @@ mod tests {
     fn quality_sample_returns_the_edit_instead_of_grading_it_as_punctuation() {
         runtime().block_on(async {
             let slot = Mutex::new(Some(mock_server("transform").await));
-            let (edit, model) = CodexProvider::probe(&slot, "selected-model", PROBE_TIMEOUT,
+            let (edit, model, timing) = CodexProvider::probe(&slot, "selected-model", PROBE_TIMEOUT,
                 &Notify::new(), true, Sample::Quality("Mixed 中文", "Polish")).await.unwrap();
             assert_eq!(edit, "Polished final text.");
-            assert_eq!(model, "selected-model");
+            assert_eq!(model, None); // this mock omits the model on thread/start
+            assert!(timing["thread_ms"].is_number());
+            assert!(timing["server_ms"].is_number());
         });
     }
 

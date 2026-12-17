@@ -4,6 +4,7 @@
 use crate::commands::performance::LlmPerformanceState;
 use crate::commands::transcribe::{contains_chinese, to_traditional_chinese};
 use crate::config::AppServices;
+use crate::llm::light_polish;
 use crate::llm::{
     empty_to_none, get_provider_meta_list, migrate_prompt, LlmConfig, LlmProfile, LlmProgressEvent,
     LlmProviderInstance, LlmResponse, LlmService, ProviderMeta, ProviderModelsCache,
@@ -426,6 +427,8 @@ async fn process_text_with_shared_config(
         }
     };
 
+    // Decide before adding a vocabulary suffix. Never override an edited preset.
+    let builtin_light = light_polish::is_builtin(&prompt_type, custom_prompt.as_deref(), &user_prompt);
     // 注入用户词典到提示词
     let user_prompt = {
         let config = services.config.lock().unwrap();
@@ -509,11 +512,14 @@ async fn process_text_with_shared_config(
     let text_len = text.chars().count() as u32;  // 使用字符数，而非字节长度
     let model_id = llm_config.provider.model.clone();
 
-    let result = tokio::time::timeout(timeout, llm_service.process_text(&text))
+    let mut result = tokio::time::timeout(timeout, llm_service.process_text(&text))
         .await
         .map_err(|_| format!("LLM 请求超时（{}秒）", timeout_secs))?;
 
     record_processing_time(&llm_performance, &result, &model_id, text_len, start_time);
+    if builtin_light {
+        finish_light_edit(&text, &user_prompt, &mut result);
+    }
 
     result
 }
@@ -656,6 +662,8 @@ pub async fn llm_process_text_for_scene_with_progress(
         }
     };
 
+    // Decide before adding a vocabulary suffix. Never override an edited preset.
+    let builtin_light = light_polish::is_builtin(&prompt_type, custom_prompt.as_deref(), &user_prompt);
     // 注入用户词典到提示词
     let user_prompt = {
         let config = services.config.lock().unwrap();
@@ -780,6 +788,9 @@ pub async fn llm_process_text_for_scene_with_progress(
     .map_err(|_| format!("LLM 请求超时（{}秒）", timeout_secs))?;
 
     record_processing_time(&llm_performance, &result, &model_id, text_len, start_time);
+    if builtin_light {
+        finish_light_edit(&text, &user_prompt, &mut result);
+    }
 
     if matches!(provider_id_for_log.as_str(), "codex" | "uai")
         && matches!(prompt_type.as_str(), "" | "lightPolish")
@@ -808,6 +819,15 @@ pub async fn llm_process_text_for_scene_with_progress(
     }
 
     result
+}
+
+fn finish_light_edit(source: &str, instruction: &str, result: &mut Result<LlmResponse, String>) {
+    let Ok(response) = result else { return };
+    if !response.success { return; }
+    let restored = light_polish::restore_weekdays(source, &mut response.text);
+    info!(target: "voconly::edit_metrics",
+        "[Edit] preset=light_v2 instruction_chars={} weekday_fixes={}",
+        instruction.chars().count(), restored);
 }
 
 // Counts are review signals only. Correcting a recognition error can also
@@ -981,19 +1001,16 @@ pub async fn compare_polish_sample(
     provider: String,
     model: String,
     sample: usize,
-) -> Result<(String, String), String> {
+) -> Result<serde_json::Value, String> {
     let samples: serde_json::Value = serde_json::from_str(
         include_str!("../../../src/services/polishSamples.json")
     ).map_err(|_| "Invalid samples")?;
-    let locale: serde_json::Value = serde_json::from_str(
-        include_str!("../../../src/locales/zh.json")
-    ).map_err(|_| "Invalid preset")?;
     let text = samples[sample]["input"].as_str().ok_or("Unknown sample")?;
-    let prompt = locale["llmConfig"]["presets"]["lightPolish"].as_str().ok_or("Missing preset")?;
+    let prompt = crate::llm::light_polish::chinese();
     if model.trim().is_empty() {
         return Err("Model unavailable".into());
     }
-    match provider.as_str() {
+    let (raw, reported, timing) = match provider.as_str() {
         "codex" => crate::llm::CodexProvider::quality_sample(&model, text, prompt).await,
         "uai" => {
             let saved = {
@@ -1004,11 +1021,18 @@ pub async fn compare_polish_sample(
             if saved != model {
                 return Err("uai_models".into());
             }
-            let edit = UaiProvider::quality_sample(&model, prompt, text).await?;
-            Ok((edit, model))
+            UaiProvider::quality_sample(&model, prompt, text).await
         }
         _ => Err("Invalid provider".into()),
-    }
+    }?;
+    let mut output = raw.clone();
+    let fixed = crate::llm::light_polish::restore_weekdays(text, &mut output);
+    info!(target: "voconly::edit_metrics",
+        "[Edit] preset=zh-light-v2 sample={} service={} weekday_fixes={}", sample + 1, provider, fixed);
+    Ok(serde_json::json!({
+        "output": output, "resolved": reported, "timing": timing, "fixed": fixed,
+        "raw": (fixed > 0).then_some(raw)
+    }))
 }
 
 // ============== Provider 管理命令 ==============
