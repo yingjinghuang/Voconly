@@ -1,0 +1,59 @@
+name: Complete interrupted Windows 0.6.8 upload
+on:
+  push:
+    branches: [release/recover-windows-0.6.8]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  finish-draft:
+    if: github.repository == 'yingjinghuang/Voconly'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: yingjinghuang/Voconly
+      TAG: codex-v0.6.8
+      SOURCE: dc81bf6668cd713bdaa8ee84ca62bf0a920bab60
+      DRAFT: '486637220'
+      BUILD: '50089236812'
+    steps:
+      - name: Verify the original build and empty bot-created draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$SOURCE"
+          gh api "repos/$GH_REPO/releases/$DRAFT" | jq -e '
+            .draft == true and .prerelease == false and .tag_name == env.TAG and
+            .target_commitish == env.SOURCE and .author.login == "github-actions[bot]" and
+            .name == "Voconly Extended for Windows 0.6.8" and
+            (.body | contains("/actions/runs/" + env.BUILD)) and (.assets | length == 0)'
+          gh api "repos/$GH_REPO/actions/runs/$BUILD/jobs" | jq -e '
+            any(.jobs[]; .name == "build-windows" and .head_sha == env.SOURCE and .conclusion == "success")'
+          gh api "repos/$GH_REPO/actions/artifacts/17133664555/zip" > original.zip
+          echo 'd850234a0c814d3fe40d25e658dc63c3c5bfa309eed9d7146caa58303344b9b4  original.zip' | sha256sum --check
+          unzip -q original.zip
+          cat > originals.sha256 <<'HASHES'
+          1a4073a1c3a2aef09fc5f26eab141cca8ffa7c6ccdfc655c2f332effe8708d28  BUILDINFO.json
+          1616e3404b254ede9848c8c1174422b1dc02da4b675e606f795d24c589fdaf95  SHA256SUMS.txt
+          74dbd81b80cb7a23641b804fd83893edf1bb36696110008a7ae4d62ab8fd43fe  Voconly_0.6.8_x64-setup.exe
+          HASHES
+          sha256sum --check originals.sha256
+          sha256sum --check SHA256SUMS.txt
+          jq -e '.source_commit == env.SOURCE and .repository == env.GH_REPO and
+            .workflow_run_id == env.BUILD and .version == "0.6.8" and .target == "windows-x86_64"' BUILDINFO.json
+      - name: Upload without replacing files and publish only verified bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$TAG" --json databaseId --jq .databaseId)" = "$DRAFT"
+          gh release upload "$TAG" Voconly_0.6.8_x64-setup.exe SHA256SUMS.txt BUILDINFO.json
+          gh api "repos/$GH_REPO/releases/$DRAFT" > draft.json
+          jq -e '.draft == true and .tag_name == env.TAG and .target_commitish == env.SOURCE and
+            (.assets | length == 3) and all(.assets[]; .state == "uploaded")' draft.json
+          jq -r '.assets[] | (.digest | sub("^sha256:"; "")) + "  " + .name' draft.json | sort > uploaded.sha256
+          sort originals.sha256 | diff -u - uploaded.sha256
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$SOURCE"
+          gh api --method PATCH "repos/$GH_REPO/releases/$DRAFT" -F draft=false -f make_latest=true --jq .html_url
