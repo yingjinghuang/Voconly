@@ -1219,6 +1219,7 @@ function App() {
 
     const sceneName = getSceneDisplayName(scene, t, config?.llmPromptPresets?.customPresets);
     let recognizedText = '';
+    let closingPanel: Promise<void> | undefined;
 
     // Time tracking
     const timings: { step: string; duration: number }[] = [];
@@ -1283,7 +1284,7 @@ function App() {
       // Step 1: Show "识别中" with spinner and progress info
       // 使用全局 ASR 模型配置
       const fullModelId = config?.asrApi?.enabled
-        ? `api:${config.asrApi.model || 'gpt-transcribe'}`
+        ? `api:${config.asrApi.realtime ? 'gpt-live-transcribe' : config.asrApi.model || 'gpt-transcribe'}`
         : (config?.globalModelConfig?.asrModel
           ? getFullModelId(config.globalModelConfig.asrModel)
           : '');
@@ -1497,13 +1498,6 @@ function App() {
         log.debug('LLM not processed, using original text');
       }
 
-      // Step 4: Hide pill panel (only if LLM succeeded or was not enabled)
-      // 如果 LLM 失败或文本过长，药丸会显示错误状态等待用户确认，这里不隐藏
-      if (!llmFailed && !llmFailedTextTooLong) {
-        // The panel completes its own animation while hiding.
-        await hideFloatPanelStatus('workflow-complete');
-      }
-
       // 如果 LLM 失败或文本过长，先输出原文，药丸保持显示错误状态等待用户确认
       if (llmFailed || llmFailedTextTooLong) {
         // 输出原文（fallback）
@@ -1532,17 +1526,11 @@ function App() {
         return;
       }
 
-      // hideFloatPanelStatus already awaits the native hide animation.
-      // 从后端获取累积的预览文字
-      log.info('[Segment Transcribe] Getting preview text from backend...');
-      const previewText = await invoke<string>('get_preview_text');
-      log.info(`[Segment Transcribe] Got preview text: ${previewText.length} chars`);
-
-      // 清空预览窗口
-      await invoke('clear_preview_text');
-
-      // 使用预览文字作为 recognizedText（用于历史记录）
-      recognizedText = previewText;
+      // Deliver the exact snapshot we checked for gaps. The non-activating
+      // overlay can finish animating while native delivery checks the target.
+      closingPanel = hideFloatPanelStatus('workflow-complete');
+      const previewText = recognizedText;
+      const clearing = invoke('clear_preview_text').catch(() => log.warn('Failed to clear preview'));
 
       let deliveryResult: InputOutcome;
       const deliveryStarted = performance.now();
@@ -1557,6 +1545,7 @@ function App() {
         deliveryResult = await typeTextSafe(previewText);
       }
       stepStart = recordDelivery(deliveryStarted, llmResult.processed ? 'polished' : 'raw');
+      await clearing;
 
       // 历史记录保存（根据是否有 LLM 处理决定保存内容）
       // 使用录音总时长（从开始到结束的时间），更符合用户直觉
@@ -1637,6 +1626,7 @@ function App() {
       } catch (err) {
         log.error(`Failed to unregister ESC cancel after workflow: ${err}`);
       }
+      await closingPanel;
       isWorkflowRunningRef.current = false;
       log.debug('Workflow completed');
     }
@@ -1649,7 +1639,7 @@ function App() {
   const handleShortcutTriggered = useCallback(async (sceneId: string, skipLlm: boolean, keyDownAt: number) => {
     const matchMs = Math.round(performance.now() - keyDownAt);
     // Prevent duplicate shortcut processing
-    if (isProcessingShortcutRef.current) {
+    if (isProcessingShortcutRef.current || isWorkflowRunningRef.current) {
       log.warn('[HANDLE_SHORTCUT] Shortcut already processing, ignoring duplicate');
       return;
     }
@@ -1667,7 +1657,7 @@ function App() {
     // 使用全局 ASR 模型配置
     const usingApiAsr = config?.asrApi?.enabled === true;
     const fullModelId = usingApiAsr
-      ? `api:${config?.asrApi?.model || 'gpt-transcribe'}`
+      ? `api:${config?.asrApi?.realtime ? 'gpt-live-transcribe' : config?.asrApi?.model || 'gpt-transcribe'}`
       : (config?.globalModelConfig?.asrModel
         ? getFullModelId(config.globalModelConfig.asrModel)
         : '');

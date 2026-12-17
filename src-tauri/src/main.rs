@@ -123,6 +123,11 @@ fn update_recording_diagnostic(
 }
 
 #[tauri::command]
+fn get_last_realtime_attempt() -> Option<(&'static str, u64, &'static str)> {
+    audio::realtime::last_attempt()
+}
+
+#[tauri::command]
 fn get_recording_diagnostic(app: AppHandle) -> Result<RecordingDiagnostic, String> {
     let state = app.state::<AppState>();
     state
@@ -2519,6 +2524,7 @@ fn main() {
             set_streaming_mode,
             preinit_audio_capture,
             get_recording_diagnostic,
+            get_last_realtime_attempt,
             rapid_recording,
             record_workflow_timing,
             // ESC cancel shortcut commands

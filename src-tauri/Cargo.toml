@@ -1,6 +1,6 @@
 [package]
 name = "voconly-tauri"
-version = "0.6.8"
+version = "0.6.9"
 description = "Voconly Personal - cloud-first Windows voice input"
 authors = ["Voconly"]
 edition = "2021"
@@ -32,9 +32,11 @@ chrono = { version = "0.4", features = ["serde"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 hound = "3.5"
 symphonia = { version = "0.5", features = ["mp3", "aac", "ogg", "flac", "wav", "isomp4"] }
-tokio = { version = "1", features = ["process", "io-util", "sync", "time"] }
+tokio = { version = "1", features = ["process", "io-util", "sync", "time", "net", "rt-multi-thread", "macros"] }
 reqwest = { version = "0.12", features = ["stream", "multipart", "json", "blocking"] }
-futures-util = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
+base64 = "0.22"
 lazy_static = "1.4"
 thiserror = "1"
 once_cell = "1"

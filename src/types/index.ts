@@ -81,6 +81,7 @@ export interface GlobalModelConfig {
 
 /** Remote speech-to-text API configuration. */
 export interface AsrApiConfig {
+  realtime?: boolean;
   enabled: boolean;
   baseUrl: string;
   model: string;

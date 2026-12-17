@@ -566,7 +566,7 @@ export async function stopVadRecording(): Promise<string | null> {
     return audioPath;
   } catch (error) {
     log.error(`Failed to stop VAD recording: ${error}`);
-    return null;
+    throw error; // A failed Stop has no trustworthy transcript snapshot.
   }
 }
 

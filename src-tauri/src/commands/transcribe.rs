@@ -400,7 +400,7 @@ fn safe_asr_hint(value: &str) -> Option<String> {
     }
 }
 
-fn build_gpt_transcribe_prompt(
+pub(crate) fn build_gpt_transcribe_prompt(
     dictionary: &UserDictionary,
     previous_context: Option<&str>,
     strict_script: bool,
@@ -465,7 +465,7 @@ fn build_gpt_transcribe_prompt(
     prompt.chars().take(4000).collect()
 }
 
-fn contains_unexpected_script(text: &str) -> bool {
+pub(crate) fn contains_unexpected_script(text: &str) -> bool {
     text.chars().any(|c| {
         let u = c as u32;
         matches!(
@@ -483,6 +483,20 @@ fn contains_unexpected_script(text: &str) -> bool {
                 | 0xD7B0..=0xD7FF // Hangul Jamo Extended-B
         )
     })
+}
+
+// Only idle connections are shared. Auth and timeouts stay request-local.
+fn asr_client() -> Result<&'static reqwest::blocking::Client, String> {
+    static HTTP: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    if let Some(client) = HTTP.get() {
+        return Ok(client);
+    }
+    let client = reqwest::blocking::Client::builder()
+        .pool_idle_timeout(std::time::Duration::from_secs(180))
+        .pool_max_idle_per_host(2)
+        .build()
+        .map_err(|e| format!("Failed to create ASR HTTP client: {}", e.without_url()))?;
+    Ok(HTTP.get_or_init(|| client))
 }
 
 fn transcribe_samples_via_api_once(
@@ -503,8 +517,10 @@ fn transcribe_samples_via_api_once(
         return Err("ASR API model is empty".to_string());
     }
 
+    let start = std::time::Instant::now();
     let mut retrying = false;
     let response = loop {
+        let attempt = std::time::Instant::now();
         let wav = encode_wav_mono_16k(samples);
         let part = reqwest::blocking::multipart::Part::bytes(wav)
             .file_name("recording.wav")
@@ -538,26 +554,25 @@ fn transcribe_samples_via_api_once(
             }
         }
 
-        let client = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(if retrying {
-                8
-            } else {
-                api.timeout_secs.max(10)
-            }))
-            .build()
-            .map_err(|e| format!("Failed to create ASR HTTP client: {}", e))?;
-
-        let mut req = client
+        let mut req = asr_client()?
             .post(remote_asr_endpoint(&api.base_url))
+            .timeout(std::time::Duration::from_secs(if retrying { 8 } else { api.timeout_secs.max(10) }))
             .multipart(form);
         if let Some(key) = api.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
             req = req.bearer_auth(key.trim());
         }
 
-        let response = req
-            .send()
-            .map_err(|e| format!("ASR API request failed: {}", e.without_url()))?;
+        let prep_ms = attempt.elapsed().as_millis();
+        let response = req.send().map_err(|e| {
+            let kind = if e.is_timeout() { "timeout" } else if e.is_connect() { "connect" } else { "request" };
+            log::info!(target: "voconly::asr_metrics",
+                "[ASR] mode=http result={} elapsed_ms={} retry={}", kind, attempt.elapsed().as_millis(), retrying);
+            format!("ASR API request failed: {}", e.without_url())
+        })?;
         let status = response.status();
+        log::info!(target: "voconly::asr_metrics",
+            "[ASR] mode=http audio_ms={} prep_ms={} headers_ms={} status={} retry={} strict={}",
+            samples.len()/16, prep_ms, attempt.elapsed().as_millis(), status.as_u16(), retrying, strict_script);
         if let Some(active) = live.as_ref() {
             let retry_after = response
                 .headers()
@@ -590,6 +605,7 @@ fn transcribe_samples_via_api_once(
         .text()
         .map_err(|e| format!("Failed to read ASR API response: {}", e.without_url()))?;
 
+    log::info!(target: "voconly::asr_metrics", "[ASR] mode=http total_ms={}", start.elapsed().as_millis());
     if !status.is_success() {
         // This message also reaches the diagnostic log. Never echo a
         // provider response body, which can contain user input or secrets.
@@ -910,7 +926,7 @@ pub fn transcribe_samples_internal_with_context(
     app_handle: Option<&AppHandle>,
     previous_context: Option<&str>,
 ) -> Result<TranscribeResultInternal, String> {
-    transcribe_recording_segment(services, samples, scene_id, app_handle, previous_context, None)
+    transcribe_recording_segment(services, samples, scene_id, app_handle, previous_context, None, None)
 }
 
 pub(crate) fn transcribe_recording_segment(
@@ -920,6 +936,7 @@ pub(crate) fn transcribe_recording_segment(
     app_handle: Option<&AppHandle>,
     previous_context: Option<&str>,
     live: Option<&std::sync::atomic::AtomicBool>,
+    realtime: Option<crate::audio::realtime::Stream>,
 ) -> Result<TranscribeResultInternal, String> {
     let total_start = std::time::Instant::now();
     let audio_duration_ms = (samples.len() / 16) as u64; // 16kHz
@@ -939,18 +956,22 @@ pub(crate) fn transcribe_recording_segment(
     };
     if api_config.enabled {
         let transcribe_start = std::time::Instant::now();
-        let text = transcribe_api_segment(
-            samples,
-            &api_config,
-            &api_dictionary,
-            previous_context,
-            live,
-        )?;
+        let streamed = realtime.zip(live).and_then(|(stream, active)| stream.finish(samples, active));
+        let (text, model) = if let Some(result) = streamed {
+            let text = result?;
+            (strip_repeated_context_prefix(&text, previous_context), crate::audio::realtime::MODEL)
+        } else {
+            if live.is_some_and(|active| !active.load(std::sync::atomic::Ordering::Acquire)) {
+                return Err("Recording cancelled".into());
+            }
+            (transcribe_api_segment(samples, &api_config, &api_dictionary, previous_context, live)?,
+                api_config.model.as_str())
+        };
         let transcribe_ms = transcribe_start.elapsed().as_millis() as u64;
 
         return Ok(TranscribeResultInternal {
             text: postprocess_api_text(text, &api_dictionary, &api_output_script),
-            model_id: format!("api:{}", api_config.model),
+            model_id: format!("api:{}", model),
             transcribe_time_ms: transcribe_ms,
             audio_duration_ms,
             device: "API".to_string(),
@@ -1417,6 +1438,54 @@ pub async fn transcribe_audio_streaming(
 mod api_asr_tests {
     use super::*;
     use crate::dictionary::{DictionaryEntry, UserDictionary};
+
+    #[test]
+    fn repeated_dictation_reuses_http_socket_but_not_authorization() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut api = crate::config::AsrApiConfig {
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            timeout_secs: 10,
+            ..Default::default()
+        };
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            for expected in [Some("Bearer local-test"), None] {
+                let mut len = 0;
+                let mut auth = None;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line.trim().is_empty() { break; }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            len = value.trim().parse::<usize>().unwrap();
+                        } else if name.eq_ignore_ascii_case("authorization") {
+                            auth = Some(value.trim().to_owned());
+                        }
+                    }
+                }
+                assert_eq!(auth.as_deref(), expected);
+                assert!(len > 3200);
+                reader.read_exact(&mut vec![0; len]).unwrap();
+                let body = r#"{"text":"ok"}"#;
+                write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        for key in [Some("local-test".to_string()), None] {
+            api.api_key = key;
+            let text = transcribe_api_segment(
+                &[0.2; 1600], &api, &UserDictionary::default(), None, None,
+            ).unwrap();
+            assert_eq!(text, "ok");
+        }
+        server.join().unwrap();
+    }
 
     #[test]
     fn live_asr_retries_same_audio_only_after_transient_status() {

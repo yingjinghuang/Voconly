@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { invoke } from '../utils/tauri';
 import type { AsrApiConfig } from '../types';
 import { loadConfig, saveConfig } from '../services/config';
 import { useToast } from './ui/Toast';
@@ -24,6 +25,7 @@ const DEFAULT_ASR: AsrApiConfig = {
   model: 'gpt-transcribe',
   apiKey: '',
   timeoutSecs: 120,
+  realtime: false,
 };
 
 export default function ModelConfigPanel({ onConfigUpdate }: ModelConfigPanelProps) {
@@ -33,7 +35,15 @@ export default function ModelConfigPanel({ onConfigUpdate }: ModelConfigPanelPro
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  const [last, setLast] = useState<['live' | 'http' | 'recovery', number, string] | null>(null);
+  const supported = ['https://api.openai.com/v1', 'https://api.openai.com/v1/audio/transcriptions']
+    .includes(asrApi.baseUrl.trim().replace(/\/+$/, '')) && !!asrApi.apiKey?.trim();
+  const refreshAttempt = () => {
+    void invoke<typeof last>('get_last_realtime_attempt').then(setLast).catch(() => setLast(null));
+  };
+
   useEffect(() => {
+    refreshAttempt();
     loadConfig()
       .then((config) => {
         setAsrApi({
@@ -56,6 +66,7 @@ export default function ModelConfigPanel({ onConfigUpdate }: ModelConfigPanelPro
           ...asrApi,
           enabled: true,
           baseUrl: asrApi.baseUrl.trim(),
+          realtime: supported && !!asrApi.realtime,
           model: asrApi.model.trim(),
           apiKey: asrApi.apiKey?.trim() || '',
           timeoutSecs: Math.max(10, Number(asrApi.timeoutSecs) || 120),
@@ -140,6 +151,37 @@ export default function ModelConfigPanel({ onConfigUpdate }: ModelConfigPanelPro
             className="mt-2 w-40 rounded-xl border border-gray-200 px-3 py-2.5 text-sm text-gray-900 focus:border-gray-400 focus:outline-none"
           />
         </label>
+
+        <div className="space-y-2 rounded-xl border border-gray-200 px-4 py-3">
+          <label className="flex items-center gap-2 text-sm font-medium text-gray-900">
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-emerald-700"
+              checked={supported && !!asrApi.realtime}
+              disabled={!supported}
+              onChange={(event) => setAsrApi({ ...asrApi, realtime: event.target.checked })}
+            />
+            {t('modelConfig.realtimeTitle')}
+          </label>
+          <p className="text-xs leading-5 text-gray-600">
+            {t(supported ? 'modelConfig.realtimeInfo' : 'modelConfig.realtimeUnavailable')}
+          </p>
+          {supported && asrApi.realtime && (
+            <>
+              <p className="text-xs leading-5 text-amber-800">{t('modelConfig.realtimePrivacy')}</p>
+              <div className="flex items-center justify-between gap-3 border-t border-gray-100 pt-2 text-xs">
+                <span role="status" className={last && last[0] !== 'live' ? 'text-amber-800' : 'text-gray-600'}>
+                  {last ? t('modelConfig.lastAttempt', {
+                    status: t(`modelConfig.lastMode.${last[0]}`), ms: last[1],
+                  }) + (last[2] === 'ok' ? '' : ` (${last[2]})`) : t('modelConfig.realtimeTest')}
+                </span>
+                <button type="button" className="shrink-0 font-medium text-emerald-800 underline" onClick={refreshAttempt}>
+                  {t('modelConfig.refreshAttempt')}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
 
         <div className="pt-2 flex justify-end">
           <button

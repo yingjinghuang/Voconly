@@ -71,7 +71,7 @@ pub fn level_filter_from_u8(level: u8) -> log::LevelFilter {
 pub fn file_enabled(metadata: &log::Metadata<'_>, level: log::LevelFilter) -> bool {
     metadata.level() <= level
         || (level == log::LevelFilter::Warn
-            && matches!(metadata.target(), "voconly::codex_metrics" | "voconly::uai_metrics" | "voconly::mic_metrics" | "voconly::edit_metrics")
+            && matches!(metadata.target(), "voconly::codex_metrics" | "voconly::uai_metrics" | "voconly::mic_metrics" | "voconly::edit_metrics" | "voconly::asr_metrics")
             && metadata.level() == log::Level::Info)
 }
 
@@ -194,6 +194,9 @@ mod tests {
             .level(log::Level::Info)
             .target("voconly::codex_metrics")
             .build();
+        let asr = log::Metadata::builder().level(log::Level::Info).target("voconly::asr_metrics").build();
+        assert!(file_enabled(&asr, log::LevelFilter::Warn));
+        assert!(!file_enabled(&asr, log::LevelFilter::Error));
         assert!(!file_enabled(&info, log::LevelFilter::Warn));
         assert!(file_enabled(&metrics, log::LevelFilter::Warn));
         assert!(file_enabled(&info, log::LevelFilter::Debug));

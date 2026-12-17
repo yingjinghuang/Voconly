@@ -130,6 +130,7 @@ enum RecognitionKind {
 
 /// 识别任务
 struct RecognitionTask {
+    realtime: Option<super::realtime::Stream>,
     /// Recording session generation. Results from older generations are ignored.
     session_id: u64,
     /// 音频样本
@@ -784,6 +785,9 @@ fn run_consumer(
     let mut stream_worker_handle: Option<std::thread::JoinHandle<()>> = None;
     let mut streaming_mode = false;
     let mut use_streaming_channel = false; // 是否使用流式通道（基于模型能力）
+    let mut realtime_settings: Option<super::realtime::Settings> = None;
+    let mut realtime_stream: Option<super::realtime::Stream> = None;
+    let mut first_input_since: Option<Instant> = None;
     let mut segment_buffer = Vec::<f32>::new(); // Current segment being collected
     let mut in_speech_segment = false; // Track if we're currently in a speech segment
     let mut soft_threshold_active = false;
@@ -919,6 +923,7 @@ fn run_consumer(
         let start_ms = task.start_ms;
         let end_ms = task.end_ms;
         let samples = task.samples;
+        let realtime = task.realtime;
         let audio_ms = (samples.len() / 16) as u64;
 
         std::thread::spawn(move || {
@@ -940,6 +945,7 @@ fn run_consumer(
                     Some(&app_handle),
                     previous_context.as_deref(),
                     (kind == RecognitionKind::Final).then_some(live.as_ref()),
+                    realtime,
                 ) {
                     Ok(result) => {
                         // 记录性能数据
@@ -1058,6 +1064,13 @@ fn run_consumer(
             }
         };
 
+        if !raw.is_empty() {
+            if let Some(armed) = first_input_since.take() {
+                log::info!(target: "voconly::mic_metrics",
+                    "[Mic] armed_to_first_input_ms={}", armed.elapsed().as_millis());
+            }
+        }
+
         // Process audio frames through VAD
         frame_resampler.push(&raw, &mut |frame: &[f32]| {
             log::debug!("[VAD] Frame generated: {} samples", frame.len());
@@ -1083,6 +1096,9 @@ fn run_consumer(
                         let start_idx = processed_samples.len() - added_len;
                         let new_samples = &processed_samples[start_idx..];
                         segment_buffer.extend_from_slice(new_samples);
+                        if let Some(settings) = &realtime_settings {
+                            realtime_stream.get_or_insert_with(|| settings.start()).append(&segment_buffer);
+                        }
 
                         // 累积音频到全量录音 buffer（供 Worker 提取分段）
                         full_recording.lock().unwrap().extend_from_slice(new_samples);
@@ -1111,6 +1127,7 @@ fn run_consumer(
                             // 递增版本号
                             recognition_version += 1;
                             let task = RecognitionTask {
+                                realtime: None,
                                 session_id: recognition_session_id,
                                 samples: Arc::from(segment_buffer.as_slice()),
                                 kind: RecognitionKind::Partial,
@@ -1156,6 +1173,7 @@ fn run_consumer(
                             if speech_started && !segment_buffer.is_empty() {
                                 recognition_version += 1;
                                 let task = RecognitionTask {
+                                    realtime: realtime_stream.take(),
                                     session_id: recognition_session_id,
                                     samples: Arc::from(segment_buffer.as_slice()),
                                     kind: RecognitionKind::Final,
@@ -1219,6 +1237,7 @@ fn run_consumer(
                             if speech_started && !segment_buffer.is_empty() {
                                 recognition_version += 1;
                                 let task = RecognitionTask {
+                                    realtime: realtime_stream.take(),
                                     session_id: recognition_session_id,
                                     samples: Arc::from(segment_buffer.as_slice()),
                                     kind: RecognitionKind::Final,
@@ -1374,6 +1393,8 @@ fn run_consumer(
             match cmd {
                 Cmd::Start(scene_id, start_reply) => {
                     live.store(false, Ordering::Release);
+                    realtime_stream = None;
+                    realtime_settings = None;
                     live = Arc::new(AtomicBool::new(true));
                     segments = super::recovery::Segments::default();
                     recognition_session_id = recognition_session_id.wrapping_add(1);
@@ -1480,8 +1501,22 @@ fn run_consumer(
 
                     log::info!("[Capture] Recording started (streaming_mode: {}, use_streaming_channel: {}, scene: {})",
                         streaming_mode, use_streaming_channel, current_scene_id);
+                    first_input_since = Some(Instant::now());
                     stop_flag.store(false, Ordering::Release);
                     let _ = start_reply.send(Ok(()));
+                    // Capture is armed before any network setup. No socket,
+                    // audio or vocabulary goes out while the mic is on standby.
+                    if api_asr_enabled && streaming_mode {
+                        realtime_settings = app_handle.try_state::<crate::config::AppServices>()
+                            .and_then(|services| {
+                                let config = services.config.lock().ok()?;
+                                if !config.asr_api.realtime { return None; }
+                                let prompt = crate::commands::transcribe::build_gpt_transcribe_prompt(
+                                    &config.user_dictionary, None, false,
+                                );
+                                super::realtime::Settings::new(&config.asr_api, prompt)
+                            });
+                    }
                 }
                 Cmd::Stop(reply_tx) => {
                     recording = false;
@@ -1496,6 +1531,33 @@ fn run_consumer(
                         get_duration_secs(&processed_samples),
                         processed_samples.len() * 4 / 1024 / 1024 // f32 = 4 bytes
                     );
+
+                    // Stop the producer first, then include queued input and
+                    // the padded resampler tail BEFORE freezing the final segment.
+                    {
+                        let mut drain = |frame: &[f32]| {
+                            if let Some((true, added)) = handle_frame(frame, true, &vad, &mut processed_samples) {
+                                if streaming_mode && !use_streaming_channel && added > 0 {
+                                    if !speech_started {
+                                        speech_started = true;
+                                        speech_start_sample = total_samples_processed;
+                                    }
+                                    total_samples_processed += added;
+                                    let tail = &processed_samples[processed_samples.len() - added..];
+                                    segment_buffer.extend_from_slice(tail);
+                                    if let Some(stream) = &mut realtime_stream {
+                                        stream.append(&segment_buffer);
+                                    }
+                                }
+                            }
+                        };
+                        while let Ok(AudioChunk::Samples(remaining)) =
+                            sample_rx.recv_timeout(Duration::from_millis(50))
+                        {
+                            frame_resampler.push(&remaining, &mut drain);
+                        }
+                        frame_resampler.finish(&mut drain);
+                    }
 
                     // Native local-model streaming stop path.
                     if use_streaming_channel {
@@ -1586,6 +1648,7 @@ fn run_consumer(
 
                             recognition_version += 1;
                             let task = RecognitionTask {
+                                realtime: realtime_stream.take(),
                                 session_id: recognition_session_id,
                                 samples: Arc::from(segment_buffer.as_slice()),
                                 kind: RecognitionKind::Final,
@@ -1634,8 +1697,11 @@ fn run_consumer(
                                 }
                             }
 
-                            // 处理已完成的识别结果
-                            while let Ok(recognition) = recognition_rx.try_recv() {
+                            // Wake on completion instead of adding a 50 ms
+                            // polling tick to every final transcript.
+                            if let Some(recognition) = (active_recognition_threads > 0)
+                                .then(|| recognition_rx.recv_timeout(Duration::from_millis(100)).ok()).flatten()
+                            {
                                 active_recognition_threads = active_recognition_threads.saturating_sub(1);
 
                                 if recognition.session_id != recognition_session_id {
@@ -1724,7 +1790,6 @@ fn run_consumer(
                                 last_log_time = std::time::Instant::now();
                             }
 
-                            std::thread::sleep(std::time::Duration::from_millis(50));
                         }
 
                         // 清理 buffer
@@ -1748,29 +1813,11 @@ fn run_consumer(
                         reset_vad_sensitivity(&mut soft_threshold_active, &vad, "Stop");
                     }
 
-                    // Drain remaining audio - minimal timeout for fast response
-                    loop {
-                        match sample_rx.recv_timeout(Duration::from_millis(50)) {
-                            Ok(AudioChunk::Samples(remaining)) => {
-                                frame_resampler.push(&remaining, &mut |frame: &[f32]| {
-                                    let _ = handle_frame(frame, true, &vad, &mut processed_samples);
-                                });
-                            }
-                            Ok(AudioChunk::EndOfStream) => break,
-                            Err(_) => {
-                                log::debug!("Timeout waiting for EndOfStream, proceeding with captured audio");
-                                break;
-                            }
-                        }
-                    }
-
-                    frame_resampler.finish(&mut |frame: &[f32]| {
-                        let _ = handle_frame(frame, true, &vad, &mut processed_samples);
-                    });
-
                     // Freeze the ordered result before the UI can request it. Entries
                     // still pending at the Stop deadline are recoverable as well.
                     live.store(false, Ordering::Release);
+                    realtime_stream = None;
+                    realtime_settings = None;
                     pending_queue.clear();
                     app_handle.state::<Mutex<super::recovery::Inbox>>()
                         .lock().unwrap_or_else(|e| e.into_inner())
@@ -1798,6 +1845,8 @@ fn run_consumer(
                 }
                 Cmd::Cancel => {
                     live.store(false, Ordering::Release);
+                    realtime_stream = None;
+                    realtime_settings = None;
                     segments = super::recovery::Segments::default();
                     // Invalidate any in-flight recognition task immediately.
                     recognition_session_id = recognition_session_id.wrapping_add(1);
@@ -1881,6 +1930,7 @@ fn run_consumer(
                     log::info!("Streaming mode set to: {}", enabled);
                 }
                 Cmd::Shutdown => {
+                    live.store(false, Ordering::Release);
                     stop_flag.store(true, Ordering::Release);
                     return;
                 }

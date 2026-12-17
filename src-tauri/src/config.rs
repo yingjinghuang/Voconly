@@ -136,6 +136,8 @@ impl Default for GlobalLlmConfig {
 #[serde(rename_all = "camelCase")]
 pub struct AsrApiConfig {
     #[serde(default)]
+    pub realtime: bool,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_asr_api_base_url")]
     pub base_url: String,
@@ -163,6 +165,7 @@ impl Default for AsrApiConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            realtime: false,
             base_url: default_asr_api_base_url(),
             model: default_asr_api_model(),
             api_key: None,
