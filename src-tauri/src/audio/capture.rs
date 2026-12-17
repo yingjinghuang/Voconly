@@ -129,7 +129,7 @@ struct RecognitionTask {
     /// Recording session generation. Results from older generations are ignored.
     session_id: u64,
     /// 音频样本
-    samples: Vec<f32>,
+    samples: Arc<[f32]>,
     /// 任务类型
     kind: RecognitionKind,
     /// 片段索引
@@ -154,6 +154,7 @@ struct RecognitionResult {
     version: u32,
     /// 识别文本
     text: String,
+    error: Option<String>,
     /// 开始时间（毫秒）
     start_ms: u64,
     /// 结束时间（毫秒）
@@ -756,6 +757,8 @@ fn run_consumer(
     /// Monotonic recording generation used to reject late results from an older
     /// recording after cancel/stop followed by a new start.
     let mut recognition_session_id: u64 = 0;
+    let mut live = Arc::new(AtomicBool::new(false));
+    let mut segments = super::recovery::Segments::default();
 
     /// 下一次 Partial 触发的样本位置
     let mut next_partial_sample: usize = 0;
@@ -816,14 +819,37 @@ fn run_consumer(
         saved_text: String,
     }
 
-    fn emit_cloud_streaming_error(app_handle: &AppHandle, error_message: &str) {
+    fn emit_cloud_streaming_error(app_handle: &AppHandle, error_message: &str, recoverable: bool) {
         log::error!("[CloudASR] streaming recognition error: {}", error_message);
         let event = CloudStreamingErrorEvent {
             error: error_message.to_string(),
             saved_text: String::new(),
         };
-        if let Err(e) = app_handle.emit("streaming-error", event) {
+        // A recoverable gap doesn't end the current recording. The floating
+        // panel treats streaming-error as terminal, so notify only the main
+        // window and let it present the missing segments after Stop.
+        let result = if recoverable {
+            app_handle.emit_to("main", "streaming-error", event)
+        } else {
+            app_handle.emit("streaming-error", event)
+        };
+        if let Err(e) = result {
             log::error!("[CloudASR] Failed to emit streaming-error event: {}", e);
+        }
+    }
+
+    fn apply_segment_result(
+        segments: &mut super::recovery::Segments,
+        recognition: &RecognitionResult,
+        app: &AppHandle,
+    ) {
+        if recognition.kind != RecognitionKind::Final { return; }
+        if let Some(error) = &recognition.error {
+            log::warn!("[CloudASR] Unresolved segment index={} duration_ms={}",
+                recognition.segment_index, recognition.end_ms.saturating_sub(recognition.start_ms));
+            emit_cloud_streaming_error(app, error, segments.is_pending(recognition.segment_index));
+        } else {
+            segments.resolved(recognition.segment_index, &recognition.text);
         }
     }
 
@@ -834,6 +860,7 @@ fn run_consumer(
         app_handle: &AppHandle,
         scene_id: &str,
         previous_context: Option<String>,
+        live: Arc<AtomicBool>,
     ) {
         let tx = tx.clone();
         let app_handle = app_handle.clone();
@@ -857,13 +884,15 @@ fn run_consumer(
             // 获取 AppServices
             let services = app_handle.try_state::<crate::config::AppServices>();
 
+            let mut error = None;
             let text = if let Some(services) = services {
-                match crate::commands::transcribe::transcribe_samples_internal_with_context(
+                match crate::commands::transcribe::transcribe_recording_segment(
                     &services,
                     &samples,
                     &scene_id,
                     Some(&app_handle),
                     previous_context.as_deref(),
+                    (kind == RecognitionKind::Final).then_some(live.as_ref()),
                 ) {
                     Ok(result) => {
                         // 记录性能数据
@@ -878,16 +907,13 @@ fn run_consumer(
                         result.text
                     }
                     Err(e) => {
-                        log::error!("[Partial/Final] Recognition error: {}", e);
-                        // 发送错误事件到前端
-                        emit_cloud_streaming_error(&app_handle, &e);
+                        // Only the consumer may notify after checking the session.
+                        error = Some(e);
                         String::new()
                     }
                 }
             } else {
-                let error = "Speech recognition service is unavailable";
-                log::error!("[Partial/Final] {}", error);
-                emit_cloud_streaming_error(&app_handle, error);
+                error = Some("Speech recognition service is unavailable".into());
                 String::new()
             };
 
@@ -904,6 +930,7 @@ fn run_consumer(
                 segment_index,
                 version,
                 text,
+                error,
                 start_ms,
                 end_ms,
             };
@@ -1029,7 +1056,7 @@ fn run_consumer(
                             recognition_version += 1;
                             let task = RecognitionTask {
                                 session_id: recognition_session_id,
-                                samples: segment_buffer.clone(),
+                                samples: Arc::from(segment_buffer.as_slice()),
                                 kind: RecognitionKind::Partial,
                                 segment_index: partial_segment_index,
                                 version: recognition_version,
@@ -1074,7 +1101,7 @@ fn run_consumer(
                                 recognition_version += 1;
                                 let task = RecognitionTask {
                                     session_id: recognition_session_id,
-                                    samples: segment_buffer.clone(),
+                                    samples: Arc::from(segment_buffer.as_slice()),
                                     kind: RecognitionKind::Final,
                                     segment_index: partial_segment_index,
                                     version: recognition_version,
@@ -1083,6 +1110,9 @@ fn run_consumer(
                                 };
 
                                 // 放入队列
+                                if api_asr_mode {
+                                    segments.queued(task.segment_index, task.samples.clone());
+                                }
                                 pending_queue.push(task);
                                 log::debug!("[Partial/Final] Hard threshold: queued final recognition, index={}, version={}, buffer_len={}",
                                     partial_segment_index, recognition_version, segment_buffer.len());
@@ -1134,7 +1164,7 @@ fn run_consumer(
                                 recognition_version += 1;
                                 let task = RecognitionTask {
                                     session_id: recognition_session_id,
-                                    samples: segment_buffer.clone(),
+                                    samples: Arc::from(segment_buffer.as_slice()),
                                     kind: RecognitionKind::Final,
                                     segment_index: partial_segment_index,
                                     version: recognition_version,
@@ -1142,6 +1172,9 @@ fn run_consumer(
                                     end_ms: samples_to_ms(total_samples_processed),
                                 };
 
+                                if api_asr_mode {
+                                    segments.queued(task.segment_index, task.samples.clone());
+                                }
                                 pending_queue.push(task);
                                 log::info!("[Partial/Final] Queued final recognition, index={}, version={}, buffer_len={}",
                                     partial_segment_index, recognition_version, segment_buffer.len());
@@ -1199,6 +1232,7 @@ fn run_consumer(
                 continue;
             }
 
+            apply_segment_result(&mut segments, &recognition, &app_handle);
             match recognition.kind {
                 RecognitionKind::Partial => {
                     // 发送 Partial 事件
@@ -1271,6 +1305,7 @@ fn run_consumer(
                     &app_handle,
                     &current_scene_id,
                     previous_context,
+                    live.clone(),
                 );
                 active_recognition_threads += 1;
                 log::debug!("[Queue] Started task from queue, active_threads={}, queue_size={}",
@@ -1282,6 +1317,9 @@ fn run_consumer(
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 Cmd::Start(scene_id, start_reply) => {
+                    live.store(false, Ordering::Release);
+                    live = Arc::new(AtomicBool::new(true));
+                    segments = super::recovery::Segments::default();
                     recognition_session_id = recognition_session_id.wrapping_add(1);
                     rolling_asr_context.clear();
                     current_soft_threshold_secs = SOFT_THRESHOLD_SECS;
@@ -1488,7 +1526,7 @@ fn run_consumer(
                             recognition_version += 1;
                             let task = RecognitionTask {
                                 session_id: recognition_session_id,
-                                samples: segment_buffer.clone(),
+                                samples: Arc::from(segment_buffer.as_slice()),
                                 kind: RecognitionKind::Final,
                                 segment_index: partial_segment_index,
                                 version: recognition_version,
@@ -1496,6 +1534,9 @@ fn run_consumer(
                                 end_ms: samples_to_ms(total_samples_processed),
                             };
 
+                            if api_asr_mode {
+                                segments.queued(task.segment_index, task.samples.clone());
+                            }
                             pending_queue.push(task);
                             log::info!("[Partial/Final] Stop: queued final recognition, index={}, version={}, buffer_len={}",
                                 partial_segment_index, recognition_version, segment_buffer.len());
@@ -1525,6 +1566,7 @@ fn run_consumer(
                                         &app_handle,
                                         &current_scene_id,
                                         previous_context,
+                                        live.clone(),
                                     );
                                     active_recognition_threads += 1;
                                     log::info!("[Stop] Started queued task, active_threads={}", active_recognition_threads);
@@ -1545,6 +1587,7 @@ fn run_consumer(
                                     continue;
                                 }
 
+                                apply_segment_result(&mut segments, &recognition, &app_handle);
                                 match recognition.kind {
                                     RecognitionKind::Partial => {
                                         let event = StreamingPartialEvent {
@@ -1664,6 +1707,13 @@ fn run_consumer(
                         let _ = handle_frame(frame, true, &vad, &mut processed_samples);
                     });
 
+                    // Freeze the ordered result before the UI can request it. Entries
+                    // still pending at the Stop deadline are recoverable as well.
+                    live.store(false, Ordering::Release);
+                    pending_queue.clear();
+                    app_handle.state::<Mutex<super::recovery::Inbox>>()
+                        .lock().unwrap_or_else(|e| e.into_inner())
+                        .finish(std::mem::take(&mut segments));
                     let _ = reply_tx.send(std::mem::take(&mut processed_samples));
                     stop_flag.store(false, Ordering::Relaxed);
 
@@ -1686,6 +1736,8 @@ fn run_consumer(
                     log::info!("Recording stopped");
                 }
                 Cmd::Cancel => {
+                    live.store(false, Ordering::Release);
+                    segments = super::recovery::Segments::default();
                     // Invalidate any in-flight recognition task immediately.
                     recognition_session_id = recognition_session_id.wrapping_add(1);
                     rolling_asr_context.clear();

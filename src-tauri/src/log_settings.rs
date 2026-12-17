@@ -61,14 +61,18 @@ impl LogLevel {
 
 /// 从 u8 转换为 log::LevelFilter
 pub fn level_filter_from_u8(level: u8) -> log::LevelFilter {
-    match level {
-        1 => log::LevelFilter::Trace,
-        2 => log::LevelFilter::Debug,
-        3 => log::LevelFilter::Info,
-        4 => log::LevelFilter::Warn,
-        5 => log::LevelFilter::Error,
-        _ => log::LevelFilter::Debug,
-    }
+    log::LevelFilter::iter()
+        .find(|f| *f as u8 == level)
+        .unwrap_or(log::LevelFilter::Warn)
+}
+
+// Preserve short, payload-free Codex timing records at the application's
+// default Warn setting without enabling unrelated verbose logs.
+pub fn file_enabled(metadata: &log::Metadata<'_>, level: log::LevelFilter) -> bool {
+    metadata.level() <= level
+        || (level == log::LevelFilter::Warn
+            && metadata.target() == "voconly::codex_metrics"
+            && metadata.level() == log::Level::Info)
 }
 
 /// 全局原子变量存储文件日志级别
@@ -158,41 +162,41 @@ pub fn open_models_dir() -> Result<(), String> {
 #[tauri::command]
 pub fn get_log_level() -> String {
     let level = FILE_LOG_LEVEL.load(Ordering::Relaxed);
-    match level {
-        1 => "trace".to_string(),
-        2 => "debug".to_string(),
-        3 => "info".to_string(),
-        4 => "warn".to_string(),
-        5 => "error".to_string(),
-        _ => "debug".to_string(),
-    }
+    level_filter_from_u8(level).to_string().to_ascii_lowercase()
 }
 
-/// 设置日志级别
 #[tauri::command]
-pub fn set_log_level(level: String) -> Result<(), String> {
-    let log_level =
-        LogLevel::from_str(&level).ok_or_else(|| format!("Invalid log level: {}", level))?;
-
-    // 更新全局原子变量（立即生效）
+pub fn set_log_level(
+    level: String,
+    services: tauri::State<'_, crate::config::AppServices>,
+) -> Result<(), String> {
+    let log_level = LogLevel::from_str(&level).ok_or("Invalid log level")?;
+    let mut config = services.config.lock().map_err(|e| e.to_string())?.clone();
+    config.log_level = Some(level.to_ascii_lowercase());
+    crate::config::save_config_internal(&config, &services)?;
     FILE_LOG_LEVEL.store(log_level.to_level_filter() as u8, Ordering::Relaxed);
-
-    log::info!("[set_log_level] Log level changed to: {:?}", log_level);
-
-    // 持久化到配置文件
-    let config_path = crate::config::get_config_path()?;
-    if config_path.exists() {
-        let content = std::fs::read_to_string(&config_path)
-            .map_err(|e| format!("Failed to read config: {}", e))?;
-        let mut config: serde_json::Value =
-            serde_json::from_str(&content).unwrap_or(serde_json::json!({}));
-
-        config["log_level"] = serde_json::json!(level);
-        let updated = serde_json::to_string_pretty(&config)
-            .map_err(|e| format!("Failed to serialize config: {}", e))?;
-        std::fs::write(&config_path, updated)
-            .map_err(|e| format!("Failed to write config: {}", e))?;
-    }
-
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn file_filter_roundtrips_and_only_keeps_sanitized_metrics_at_warn() {
+        for level in log::LevelFilter::iter() {
+            assert_eq!(level_filter_from_u8(level as u8), level);
+        }
+        let info = log::Metadata::builder()
+            .level(log::Level::Info)
+            .target("app")
+            .build();
+        let metrics = log::Metadata::builder()
+            .level(log::Level::Info)
+            .target("voconly::codex_metrics")
+            .build();
+        assert!(!file_enabled(&info, log::LevelFilter::Warn));
+        assert!(file_enabled(&metrics, log::LevelFilter::Warn));
+        assert!(file_enabled(&info, log::LevelFilter::Debug));
+        assert!(!file_enabled(&metrics, log::LevelFilter::Error));
+    }
 }

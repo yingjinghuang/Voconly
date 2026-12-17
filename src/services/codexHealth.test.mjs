@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkCodex, codexProblem, recordCodexResult, shortPolishStats, useCodexHealth } from './codexHealth.ts';
+import { compareCodex, comparisonPlan, checkCodex, codexProblem, recordCodexResult, shortPolishStats, useCodexHealth } from './codexHealth.ts';
 
 test('Codex reports actionable causes without saving the backend message', async () => {
   for (const [message, cause] of [
@@ -70,4 +70,37 @@ test('short dictation medians exclude failed turns, probes and other models', as
   assert.equal(stats().medianMs, 5137);
   for (let i = 1; i <= 20; i++) recordCodexResult({ model, problem: null }, i * 100);
   assert.deepEqual(stats(), { runs: 20, failed: 0, medianMs: 1050 });
+});
+
+test('model and context runs alternate, are bounded, and do not authorize a save', async () => {
+  const plan = comparisonPlan(['a', 'b', 'a', 'c', 'd'], true, 3);
+  assert.equal(plan.length, 18);
+  assert.deepEqual(plan.slice(6, 12), plan.slice(0, 6).reverse());
+  const before = useCodexHealth.getState();
+  const results = [];
+  await compareCodex(plan, async (model, standard) => {
+    assert.equal(useCodexHealth.getState().checking, model);
+    return standard ? 2350 : 1510;
+  }, new AbortController().signal, r => results.push(r));
+  assert.equal(results.length, 18);
+  assert.equal(results[0].ms, 1510);
+  assert.equal(results[1].ms, 2350);
+  assert.equal(useCodexHealth.getState().results, before.results);
+  assert.equal(useCodexHealth.getState().samples, before.samples);
+  assert.equal(useCodexHealth.getState().checking, null);
+});
+
+test('quota, active dictation and cancellation prevent further comparison calls', async () => {
+  for (const reason of ['429', 'Codex is busy with another request', 'cancel']) {
+    const stop = new AbortController();
+    let calls = 0;
+    await compareCodex(comparisonPlan(['x','y'], true, 3), async () => {
+      calls++;
+      if (reason !== 'cancel') throw new Error(reason);
+      stop.abort();
+      return 123;
+    }, stop.signal, () => {});
+    assert.equal(calls, 1);
+    assert.equal(useCodexHealth.getState().checking, null);
+  }
 });

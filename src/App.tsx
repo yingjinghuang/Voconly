@@ -19,6 +19,7 @@ import { subscribeToDownloadProgress, subscribeToDownloadComplete, subscribeToDo
 import { useSceneShortcuts } from './hooks/useShortcut';
 import { useRecorder } from './hooks/useRecorder';
 import MemoryErrorDialog from './components/MemoryErrorDialog';
+import SegmentRecovery, { type PendingDictation, type RecoveryView } from './components/SegmentRecovery';
 import PermissionRestartDialog from './components/PermissionRestartDialog';
 import {
   initPerformanceCache,
@@ -268,6 +269,7 @@ function App() {
   // Permission restart dialog state
   const [showPermissionRestartDialog, setShowPermissionRestartDialog] = useState(false);
 
+  const [pendingDictations, setPendingDictations] = useState<PendingDictation[]>([]);
   const [deliveryRecovery, setDeliveryRecovery] = useState<{
     text: string;
     status: 'not_submitted' | 'uncertain';
@@ -1279,7 +1281,18 @@ function App() {
       log.info('[Streaming] Getting preview text from backend');
 
       // 从后端获取预览文本（已在录音期间实时生成）
-      recognizedText = await invoke<string>('get_preview_text');
+      const snapshot = await invoke<{ text: string; recovery: RecoveryView | null }>('get_dictation_snapshot');
+      recognizedText = snapshot.text;
+      if (snapshot.recovery) {
+        const item = { ...snapshot.recovery, timestamp: Date.now(),
+          duration: Math.round(recordingDurationRef.current || currentRecorder?.lastAudioData?.duration || 0) };
+        setPendingDictations(items => [...items.filter(previous => previous.id !== item.id), item]);
+        recordingDurationRef.current = 0;
+        streamingTextRef.current = '';
+        await hideFloatPanelStatus('incomplete-transcription');
+        await getCurrentWindow().show();
+        return;
+      }
       log.info(`[Streaming] Got preview text from backend, length: ${recognizedText.length}`);
 
       // 清空追踪数据
@@ -2208,7 +2221,26 @@ function App() {
         </div>
       )}
 
-      {deliveryRecovery && (
+      {pendingDictations.length > 0 && (
+        <SegmentRecovery
+          key={pendingDictations[0].id}
+          item={pendingDictations[0]}
+          pending={pendingDictations.length}
+          onUpdate={view => {
+            if (!view.parts.includes(null)) clearAsrApiIssue();
+            setPendingDictations(items => items.map(item => item.id === view.id ? { ...item, ...view } : item));
+          }}
+          onSave={async text => {
+            const { timestamp, duration } = pendingDictations[0];
+            const record = await addHistoryRecord({ timestamp, duration, content: text, wordCount: countWords(text) });
+            setHistory(prev => [record, ...prev]);
+            showToast({ type: 'success', title: t('asrRecovery.saved') });
+          }}
+          onDismiss={() => setPendingDictations(items => items.slice(1))}
+        />
+      )}
+
+      {deliveryRecovery && !pendingDictations.length && (
         <DeliveryRecoveryBanner
           text={deliveryRecovery.text}
           onCopy={() => { void copyDeliveryRecovery(); }}

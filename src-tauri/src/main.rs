@@ -1991,6 +1991,21 @@ async fn unregister_esc_cancel(app: AppHandle) -> Result<(), String> {
 
 /// 获取当前累积的预览文字
 /// 停止录音时调用，获取完整的转录文字用于输出或LLM处理
+#[derive(Serialize)]
+struct DictationSnapshot {
+    text: String,
+    recovery: Option<audio::recovery::RecoveryView>,
+}
+
+#[tauri::command]
+fn get_dictation_snapshot(app: AppHandle) -> Result<DictationSnapshot, String> {
+    let state = app.state::<AppState>();
+    let text = state.preview_text.lock().map_err(|e| e.to_string())?.clone();
+    let recovery = app.state::<Mutex<audio::recovery::Inbox>>()
+        .lock().map_err(|e| e.to_string())?.latest();
+    Ok(DictationSnapshot { text, recovery })
+}
+
 #[tauri::command]
 async fn get_preview_text(app: AppHandle) -> Result<String, String> {
     let state = app.state::<AppState>();
@@ -2337,6 +2352,7 @@ fn main() {
             recording_input_target: Mutex::new(None),
         })
         .manage(app_services)
+        .manage(Mutex::new(audio::recovery::Inbox::default()))
         .manage(performance_state)
         .manage(llm_performance_state)
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -2349,8 +2365,8 @@ fn main() {
         .plugin(
             Builder::new()
                 .level(log::LevelFilter::Trace) // 全局最高级别
-                .max_file_size(500_000) // 单文件最大 500KB
-                .rotation_strategy(RotationStrategy::KeepOne) // 只保留一个文件
+                .max_file_size(2_000_000)
+                .rotation_strategy(RotationStrategy::KeepSome(3))
                 .clear_targets()
                 .targets([
                     // 通道 1: 控制台输出
@@ -2364,7 +2380,7 @@ fn main() {
                     .filter(|metadata| {
                         let file_level =
                             log_settings::FILE_LOG_LEVEL.load(std::sync::atomic::Ordering::Relaxed);
-                        metadata.level() <= log_settings::level_filter_from_u8(file_level)
+                        log_settings::file_enabled(metadata, log_settings::level_filter_from_u8(file_level))
                     }),
                 ])
                 .build(),
@@ -2409,6 +2425,9 @@ fn main() {
             unregister_esc_cancel,
             // Preview text commands
             get_preview_text,
+            get_dictation_snapshot,
+            commands::transcribe::retry_missing_segments,
+            commands::transcribe::dismiss_recovery,
             clear_preview_text,
             update_preview_text,
             append_preview_text,

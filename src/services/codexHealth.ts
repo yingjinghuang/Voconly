@@ -75,3 +75,43 @@ export async function checkCodex(model: string, probe: (model: string) => Promis
     useCodexHealth.setState({ checking: null });
   }
 }
+
+export interface ComparisonRun {
+  model: string;
+  standard: boolean;
+  ms: number | null;
+  problem: CodexResult['problem'];
+}
+
+// Reverse alternate rounds to avoid giving the same model the cold start
+// every time. Comparisons never change the selected model or validate a save.
+export function comparisonPlan(models: string[], includeStandard: boolean, rounds: 1 | 3) {
+  const cases = [...new Set(models.filter(model => model.trim()))].slice(0, 3).flatMap(model =>
+    (includeStandard ? [false, true] : [false]).map(standard => ({ model, standard })));
+  return Array.from({ length: rounds }, (_, i) => i % 2 ? [...cases].reverse() : cases).flat();
+}
+
+export async function compareCodex(
+  plan: ReturnType<typeof comparisonPlan>,
+  test: (model: string, standard: boolean) => Promise<number>,
+  signal: AbortSignal,
+  onResult: (run: ComparisonRun) => void,
+) {
+  if (!plan.length || signal.aborted || useCodexHealth.getState().checking) return;
+  try {
+    for (const { model, standard } of plan) {
+      if (signal.aborted) break;
+      useCodexHealth.setState({ checking: model });
+      let result: ComparisonRun;
+      try {
+        result = { model, standard, ms: await test(model, standard), problem: null };
+      } catch (error) {
+        result = { model, standard, ms: null, problem: codexProblem(error) };
+      }
+      onResult(result);
+      if (result.problem && ['login', 'limit', 'runtime', 'busy'].includes(result.problem)) break;
+    }
+  } finally {
+    useCodexHealth.setState({ checking: null });
+  }
+}

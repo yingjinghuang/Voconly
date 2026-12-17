@@ -491,6 +491,7 @@ fn transcribe_samples_via_api_once(
     dictionary: &UserDictionary,
     previous_context: Option<&str>,
     strict_script: bool,
+    live: &mut Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<String, String> {
     if samples.is_empty() {
         return Ok(String::new());
@@ -502,60 +503,114 @@ fn transcribe_samples_via_api_once(
         return Err("ASR API model is empty".to_string());
     }
 
-    let wav = encode_wav_mono_16k(samples);
-    let part = reqwest::blocking::multipart::Part::bytes(wav)
-        .file_name("recording.wav")
-        .mime_str("audio/wav")
-        .map_err(|e| format!("Failed to build ASR upload: {}", e))?;
-    let mut form = reqwest::blocking::multipart::Form::new()
-        .text("model", api.model.clone())
-        .part("file", part);
+    let mut retrying = false;
+    let response = loop {
+        let wav = encode_wav_mono_16k(samples);
+        let part = reqwest::blocking::multipart::Part::bytes(wav)
+            .file_name("recording.wav")
+            .mime_str("audio/wav")
+            .map_err(|e| format!("Failed to build ASR upload: {}", e))?;
+        let mut form = reqwest::blocking::multipart::Form::new()
+            .text("model", api.model.clone())
+            .part("file", part);
 
-    // OpenAI's current gpt-transcribe model supports multiple language hints,
-    // free-form context, and literal keyword hints. Keep custom compatible
-    // endpoints on the legacy minimal request unless they explicitly use this model.
-    if is_gpt_transcribe_model(&api.model) {
-        form = form
-            .text("languages[]", "zh-cn")
-            .text("languages[]", "en")
-            .text(
-                "prompt",
-                build_gpt_transcribe_prompt(dictionary, previous_context, strict_script),
-            );
+        // OpenAI's current gpt-transcribe model supports multiple language hints,
+        // free-form context, and literal keyword hints. Keep custom compatible
+        // endpoints on the legacy minimal request unless they explicitly use this model.
+        if is_gpt_transcribe_model(&api.model) {
+            form = form
+                .text("languages[]", "zh-cn")
+                .text("languages[]", "en")
+                .text(
+                    "prompt",
+                    build_gpt_transcribe_prompt(dictionary, previous_context, strict_script),
+                );
 
-        if dictionary.enabled {
-            for keyword in dictionary
-                .entries
-                .iter()
-                .filter_map(|entry| safe_asr_hint(&entry.word))
-                .take(50)
-            {
-                form = form.text("keywords[]", keyword);
+            if dictionary.enabled {
+                for keyword in dictionary
+                    .entries
+                    .iter()
+                    .filter_map(|entry| safe_asr_hint(&entry.word))
+                    .take(50)
+                {
+                    form = form.text("keywords[]", keyword);
+                }
             }
         }
-    }
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(api.timeout_secs.max(10)))
-        .build()
-        .map_err(|e| format!("Failed to create ASR HTTP client: {}", e))?;
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(if retrying {
+                8
+            } else {
+                api.timeout_secs.max(10)
+            }))
+            .build()
+            .map_err(|e| format!("Failed to create ASR HTTP client: {}", e))?;
 
-    let mut req = client.post(remote_asr_endpoint(&api.base_url)).multipart(form);
-    if let Some(key) = api.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
-        req = req.bearer_auth(key.trim());
-    }
+        let mut req = client
+            .post(remote_asr_endpoint(&api.base_url))
+            .multipart(form);
+        if let Some(key) = api.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
+            req = req.bearer_auth(key.trim());
+        }
 
-    let response = req
-        .send()
-        .map_err(|e| format!("ASR API request failed: {}", e))?;
+        let response = req
+            .send()
+            .map_err(|e| format!("ASR API request failed: {}", e.without_url()))?;
+        let status = response.status();
+        if let Some(active) = live.as_ref() {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .map(|v| v.to_str().unwrap_or("invalid"));
+            if let Some(delay) = crate::audio::recovery::retry_delay(status.as_u16(), retry_after) {
+                drop(response);
+                if !active.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err("Recording cancelled".into());
+                }
+                warn!(
+                    "[CloudASR] HTTP {}. Retrying this segment once after {} ms",
+                    status.as_u16(),
+                    delay.as_millis()
+                );
+                std::thread::sleep(delay);
+                if !active.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err("Recording cancelled".into());
+                }
+                // Share one retry budget with any script-correction request.
+                *live = None;
+                retrying = true;
+                continue;
+            }
+        }
+        break response;
+    };
     let status = response.status();
     let body = response
         .text()
-        .map_err(|e| format!("Failed to read ASR API response: {}", e))?;
+        .map_err(|e| format!("Failed to read ASR API response: {}", e.without_url()))?;
 
     if !status.is_success() {
-        let compact: String = body.chars().take(500).collect();
-        return Err(format!("ASR API returned {}: {}", status, compact));
+        // This message also reaches the diagnostic log. Never echo a
+        // provider response body, which can contain user input or secrets.
+        let details = serde_json::from_str::<serde_json::Value>(&body).ok();
+        let kind = details.as_ref().and_then(|json| {
+            json.pointer("/error/code")
+                .and_then(|v| v.as_str())
+                .or_else(|| json.pointer("/error/type").and_then(|v| v.as_str()))
+        });
+        let label = match kind {
+            Some(
+                code @ ("server_is_overloaded"
+                | "insufficient_quota"
+                | "invalid_api_key"
+                | "rate_limit_exceeded"
+                | "model_not_found"
+                | "invalid_request_error"),
+            ) => code,
+            _ => "request rejected",
+        };
+        return Err(format!("ASR API returned {}: {}", status, label));
     }
 
     let json: serde_json::Value =
@@ -597,8 +652,24 @@ fn transcribe_samples_via_api(
     dictionary: &UserDictionary,
     previous_context: Option<&str>,
 ) -> Result<String, String> {
-    let mut text =
-        transcribe_samples_via_api_once(samples, api, dictionary, previous_context, false)?;
+    transcribe_api_segment(samples, api, dictionary, previous_context, None)
+}
+
+fn transcribe_api_segment(
+    samples: &[f32],
+    api: &crate::config::AsrApiConfig,
+    dictionary: &UserDictionary,
+    previous_context: Option<&str>,
+    mut live: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<String, String> {
+    let mut text = transcribe_samples_via_api_once(
+        samples,
+        api,
+        dictionary,
+        previous_context,
+        false,
+        &mut live,
+    )?;
 
     if is_gpt_transcribe_model(&api.model) && contains_unexpected_script(&text) {
         warn!(
@@ -610,6 +681,7 @@ fn transcribe_samples_via_api(
             dictionary,
             previous_context,
             true,
+            &mut live,
         )?;
         if contains_unexpected_script(&text) {
             return Err(
@@ -638,6 +710,52 @@ fn postprocess_api_text(
         text = matcher.apply(&text);
     }
     text
+}
+
+// A user-initiated retry takes a single snapshot of the current ASR settings.
+// Never hold either lock during network I/O or forward audio to the webview.
+#[tauri::command]
+pub async fn retry_missing_segments(
+    id: u64,
+    services: State<'_, AppServices>,
+    inbox: State<'_, Mutex<crate::audio::recovery::Inbox>>,
+) -> Result<crate::audio::recovery::RecoveryView, String> {
+    let (api, dictionary, script) = {
+        let config = services.config.lock().map_err(|e| e.to_string())?;
+        (
+            config.asr_api.clone(),
+            config.user_dictionary.clone(),
+            config.output_script.clone(),
+        )
+    };
+    if !api.enabled {
+        return Err("Cloud ASR disabled".into());
+    }
+    let mut recording = inbox.lock().map_err(|e| e.to_string())?.start_retry(id)?;
+    let updated = tokio::task::spawn_blocking(move || {
+        recording.retry(|samples, previous| {
+            let text = transcribe_samples_via_api(samples, &api, &dictionary, previous)?;
+            Ok(postprocess_api_text(text, &dictionary, &script))
+        });
+        recording
+    })
+    .await;
+    let mut pending = inbox.lock().map_err(|e| e.to_string())?;
+    let failed = updated.is_err();
+    let result = pending.complete_retry(id, updated.ok());
+    if failed {
+        return Err("ASR retry interrupted".into());
+    }
+    result.ok_or_else(|| "Recording no longer available".to_string())
+}
+
+#[tauri::command]
+pub fn dismiss_recovery(
+    id: u64,
+    inbox: State<'_, Mutex<crate::audio::recovery::Inbox>>,
+) -> Result<(), String> {
+    inbox.lock().map_err(|e| e.to_string())?.dismiss(id);
+    Ok(())
 }
 
 /// Transcribe audio using the scene's configured model
@@ -792,6 +910,17 @@ pub fn transcribe_samples_internal_with_context(
     app_handle: Option<&AppHandle>,
     previous_context: Option<&str>,
 ) -> Result<TranscribeResultInternal, String> {
+    transcribe_recording_segment(services, samples, scene_id, app_handle, previous_context, None)
+}
+
+pub(crate) fn transcribe_recording_segment(
+    services: &AppServices,
+    samples: &[f32],
+    scene_id: &str,
+    app_handle: Option<&AppHandle>,
+    previous_context: Option<&str>,
+    live: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<TranscribeResultInternal, String> {
     let total_start = std::time::Instant::now();
     let audio_duration_ms = (samples.len() / 16) as u64; // 16kHz
 
@@ -810,11 +939,12 @@ pub fn transcribe_samples_internal_with_context(
     };
     if api_config.enabled {
         let transcribe_start = std::time::Instant::now();
-        let text = transcribe_samples_via_api(
+        let text = transcribe_api_segment(
             samples,
             &api_config,
             &api_dictionary,
             previous_context,
+            live,
         )?;
         let transcribe_ms = transcribe_start.elapsed().as_millis() as u64;
 
@@ -1287,6 +1417,88 @@ pub async fn transcribe_audio_streaming(
 mod api_asr_tests {
     use super::*;
     use crate::dictionary::{DictionaryEntry, UserDictionary};
+
+    #[test]
+    fn live_asr_retries_same_audio_only_after_transient_status() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+        for (statuses, active, success) in [
+            (vec![503, 200], true, true),
+            (vec![503, 503], true, false),
+            (vec![401], true, false),
+            (vec![503], false, false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let api = crate::config::AsrApiConfig {
+                base_url: format!("http://{}", listener.local_addr().unwrap()),
+                api_key: None,
+                ..Default::default()
+            };
+            let samples = vec![0.25_f32; 1600];
+            let wav = encode_wav_mono_16k(&samples);
+            let worker = std::thread::spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                for status in statuses {
+                    let start = Instant::now();
+                    let mut stream = loop {
+                        if let Ok((stream, _)) = listener.accept() {
+                            break stream;
+                        }
+                        assert!(start.elapsed() < Duration::from_secs(8));
+                        std::thread::sleep(Duration::from_millis(5));
+                    };
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut input = BufReader::new(&stream);
+                    let mut len = 0;
+                    loop {
+                        let mut line = String::new();
+                        assert!(input.read_line(&mut line).unwrap() > 0);
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            len = value.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                    let mut content = vec![0; len];
+                    input.read_exact(&mut content).unwrap();
+                    assert!(content.windows(wav.len()).any(|part| part == wav));
+                    let body = if status == 200 {
+                        r#"{"text":"recovered"}"#
+                    } else {
+                        r#"{"error":{"code":"server_is_overloaded","message":"private data"}}"#
+                    };
+                    write!(stream, "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+                }
+            });
+            let running = AtomicBool::new(active);
+            let result = transcribe_api_segment(
+                &samples,
+                &api,
+                &UserDictionary::default(),
+                None,
+                Some(&running),
+            );
+            worker.join().unwrap();
+            if success {
+                assert_eq!(result.unwrap(), "recovered");
+            } else if !active {
+                assert!(result.unwrap_err().contains("cancelled"));
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.starts_with("ASR API returned"));
+                assert!(error.contains("server_is_overloaded"));
+                assert!(!error.contains("private data"));
+            }
+        }
+    }
 
     #[test]
     fn gpt_prompt_contains_code_switching_context_and_pronunciation() {

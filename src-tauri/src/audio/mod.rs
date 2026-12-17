@@ -6,6 +6,7 @@
 //! - Smoothed VAD with prefill/hangover/onset logic
 
 mod capture;
+pub(crate) mod recovery;
 mod decoder;
 mod silero;
 #[cfg(feature = "local-asr")]

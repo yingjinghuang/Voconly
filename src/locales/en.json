@@ -561,6 +561,37 @@
     "add": "Add",
     "close": "Close"
   },
+  "asrRecovery": {
+    "missing": "Incomplete transcript · {{gaps}} missing segment(s), about {{seconds}} s",
+    "help": "Polishing and paste are paused. Retry sends only missing audio to your current speech service. Audio stays in memory until recovered, discarded or the app exits.",
+    "gap": "[Missing segment {{index}}]",
+    "retry": "Retry missing audio",
+    "stillMissing": "Some gaps remain. Recovered text has been kept.",
+    "recovered": "Transcript recovered",
+    "done": "Review the text before copying or saving it to history.",
+    "save": "Save to history",
+    "saved": "Transcript saved",
+    "discard": "Confirm discard",
+    "error": "Could not complete the action. Please try again.",
+    "pending": "{{pending}} pending"
+  },
+  "codexBench": {
+    "title": "Compare models and context",
+    "hint": "Choose up to 3 models. Each run uses the same fixed sample and counts toward your Codex allowance. Your selected model stays the same.",
+    "paragraph": "Punctuate a 72-character Chinese paragraph instead of the short English sentence",
+    "original": "Also test the original 0.6.4 context",
+    "repeat": "Alternate order for 3 rounds and compare medians",
+    "progress": "Completed {{done}} / {{total}}",
+    "stop": "Stop after current request",
+    "stopping": "Stopping…",
+    "start": "Compare ({{requests}} requests)",
+    "model": "Model",
+    "mode": "Context",
+    "passed": "Passed",
+    "median": "Median",
+    "standard": "Original",
+    "compact": "Compact"
+  },
   "codexCheck": {
     "missing": "{{model}} is missing from this list. Choose another model.",
     "test": "Test polishing",

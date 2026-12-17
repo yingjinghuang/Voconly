@@ -560,6 +560,37 @@
     "add": "添加",
     "close": "关闭"
   },
+  "asrRecovery": {
+    "missing": "转写不完整，缺少 {{gaps}} 段（约 {{seconds}} 秒）",
+    "help": "未自动润色或粘贴。失败片段只暂存于内存，重试只把缺失音频发送给当前语音识别服务。丢弃或退出应用后无法再恢复。",
+    "gap": "[第 {{index}} 段未识别]",
+    "retry": "重试缺失片段",
+    "stillMissing": "仍有片段未识别，已保留本次补回的内容。",
+    "recovered": "转写已补全",
+    "done": "请核对文字后复制或保存到历史记录。",
+    "save": "保存到历史记录",
+    "saved": "已保存转写",
+    "discard": "确认丢弃此条",
+    "error": "操作失败，请重试。",
+    "pending": "待处理 {{pending}} 条"
+  },
+  "codexBench": {
+    "title": "对比模型和上下文",
+    "hint": "选择最多 3 个模型，用同一段固定样例依次测试。每次请求都会使用 Codex 额度，结果只用于比较，不会切换模型。",
+    "paragraph": "用 72 字中文段落加标点，替代英文短句",
+    "original": "同时测试 0.6.4 的原始上下文",
+    "repeat": "交替测试 3 轮，比较成功耗时中位数",
+    "progress": "已完成 {{done}} / {{total}} 次",
+    "stop": "本次结束后停止",
+    "stopping": "正在停止…",
+    "start": "开始对比（{{requests}} 次请求）",
+    "model": "模型",
+    "mode": "上下文",
+    "passed": "成功",
+    "median": "中位耗时",
+    "standard": "原始",
+    "compact": "精简"
+  },
   "codexCheck": {
     "missing": "当前模型列表里没有 {{model}}，请重新选择。",
     "test": "测试润色",

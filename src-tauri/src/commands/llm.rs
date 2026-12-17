@@ -908,9 +908,17 @@ pub async fn codex_start_chatgpt_login() -> Result<String, String> {
 
 /// Test the selected model before saving, without touching user data or history.
 #[tauri::command]
-pub async fn codex_test_polishing(model: String) -> Result<u64, String> {
+pub async fn codex_test_polishing(
+    model: String,
+    standard_context: Option<bool>,
+    paragraph: Option<bool>,
+) -> Result<u64, String> {
     let start = Instant::now();
-    crate::llm::CodexProvider::test_polishing(&model).await?;
+    crate::llm::CodexProvider::test_polishing(
+        &model,
+        standard_context.unwrap_or(false),
+        paragraph.unwrap_or(false),
+    ).await?;
     Ok(start.elapsed().as_millis() as u64)
 }
 

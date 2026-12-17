@@ -11,6 +11,7 @@ import { checkCodex, codexProblem, recordCodexResult, useCodexHealth, type Codex
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { createLogger } from '../services/log';
 import Select from './ui/Select';
+import CodexComparison from './CodexComparison';
 
 const log = createLogger('ProviderConfigModal');
 
@@ -542,6 +543,9 @@ export default function ProviderConfigModal({
                   <button type="button" className="font-medium underline" onClick={handleCodexLogin}>
                     {t('provider.codexSignIn')}
                   </button>
+                )}
+                {availableModels.includes(selectedModel) && (
+                  <CodexComparison key={selectedModel} selected={selectedModel} models={availableModels} disabled={!canTest} />
                 )}
               </div>
             )}
