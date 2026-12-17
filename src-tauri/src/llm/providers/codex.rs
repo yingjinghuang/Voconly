@@ -26,6 +26,8 @@ const REQUEST_TIMEOUT_SECS: u64 = 10;
 const LOCK_TIMEOUT_SECS: u64 = 3;
 // Includes startup and the account check, not just model generation.
 const PROCESS_TIMEOUT_SECS: u64 = 45;
+const SHORT_POLISH_TIMEOUT_SECS: u64 = 12;
+const SHORT_POLISH_MAX_CHARS: usize = 300;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 const PROBE_INPUT: &str = "the meeting starts at nine";
 const PROBE_INSTRUCTION: &str =
@@ -97,13 +99,65 @@ fn event_matches_turn(params: &Value, thread_id: &str, turn_id: &str) -> bool {
             == Some(turn_id)
 }
 
+// A retry can carry just "Reconnecting... 1/5" as text. Prefer the
+// structured field, without persisting server messages or additionalDetails.
+fn codex_error_kind(error: &Value) -> &'static str {
+    let info = &error["codexErrorInfo"];
+    match info.as_str() {
+        Some("rateLimitExceeded" | "usageLimitExceeded" | "sessionBudgetExceeded") => {
+            return "rate_limit"
+        }
+        Some("serverOverloaded" | "internalServerError") => return "server",
+        Some("unauthorized") => return "login",
+        Some("modelNotFound") => return "model",
+        _ => {}
+    }
+    for (field, kind) in [
+        ("responseStreamDisconnected", "stream_disconnected"),
+        ("responseStreamConnectionFailed", "stream_connection"),
+        ("httpConnectionFailed", "connection"),
+        ("responseTooManyFailedAttempts", "attempts_exhausted"),
+    ] {
+        if let Some(detail) = info.get(field) {
+            return match detail["httpStatusCode"].as_u64() {
+                Some(429) => "rate_limit",
+                Some(401) => "login",
+                Some(500..=599) => "server",
+                _ => kind,
+            };
+        }
+    }
+    let detail = error["message"].as_str().unwrap_or("").to_ascii_lowercase();
+    if detail.contains("429") || detail.contains("rate limit") {
+        "rate_limit"
+    } else if detail.contains("timed out") || detail.contains("timeout") {
+        "timeout"
+    } else if ["connection", "disconnect", "network", "tls", "dns"]
+        .iter()
+        .any(|term| detail.contains(*term))
+    {
+        "connection"
+    } else {
+        "other"
+    }
+}
+
 // All times are offsets from the start of this operation. Keep only timings,
 // counts and fixed labels, never RPC payloads, account IDs or dictated text.
 struct TurnTrace {
     started: Instant,
     operation: &'static str,
     stage: &'static str,
+    slot_ms: Option<u128>,
+    server_ms: Option<u128>,
+    account_ms: Option<u128>,
+    thread_ms: Option<u128>,
     accepted_ms: Option<u128>,
+    input_tokens: Option<u64>,
+    cached_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    reasoning_tokens: Option<u64>,
+    failure_kind: &'static str,
     first_text_ms: Option<u128>,
     last_event_ms: Option<u128>,
     retries: usize,
@@ -117,7 +171,16 @@ impl TurnTrace {
             started: Instant::now(),
             operation,
             stage: "server",
+            slot_ms: None,
+            server_ms: None,
+            account_ms: None,
+            thread_ms: None,
             accepted_ms: None,
+            input_tokens: None,
+            cached_tokens: None,
+            output_tokens: None,
+            reasoning_tokens: None,
+            failure_kind: "none",
             first_text_ms: None,
             last_event_ms: None,
             retries: 0,
@@ -126,27 +189,34 @@ impl TurnTrace {
         }
     }
 
+    fn timeout_message(&self, label: &str) -> String {
+        format!(
+            "{} (stage={}, retries={}, last_retry={})",
+            label, self.stage, self.retries, self.retry_kind
+        )
+    }
+
     fn observe(&mut self, method: &str, params: &Value) {
         let now = self.started.elapsed().as_millis();
         self.last_event_ms = Some(now);
-        if method == "error" && params["willRetry"] == true {
-            self.retries += 1;
-            let detail = params["error"]["message"]
-                .as_str()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            self.retry_kind = if detail.contains("429") || detail.contains("rate limit") {
-                "rate_limit"
-            } else if detail.contains("timed out") || detail.contains("timeout") {
-                "timeout"
-            } else if ["connection", "disconnect", "network", "tls", "dns"]
-                .iter()
-                .any(|term| detail.contains(*term))
-            {
-                "connection"
-            } else {
-                "other"
-            };
+        match method {
+            "error" if params["willRetry"] == true => {
+                self.retries += 1;
+                self.retry_kind = codex_error_kind(&params["error"]);
+            }
+            "error" => self.failure_kind = codex_error_kind(&params["error"]),
+            "turn/completed" if params["turn"]["status"] == "failed" => {
+                self.failure_kind = codex_error_kind(&params["turn"]["error"]);
+            }
+            "thread/tokenUsage/updated" => {
+                if let Some(total) = params.pointer("/tokenUsage/total") {
+                    self.input_tokens = total["inputTokens"].as_u64();
+                    self.cached_tokens = total["cachedInputTokens"].as_u64();
+                    self.output_tokens = total["outputTokens"].as_u64();
+                    self.reasoning_tokens = total["reasoningOutputTokens"].as_u64();
+                }
+            }
+            _ => {}
         }
         let text = match method {
             "item/agentMessage/delta" => params["delta"].as_str(),
@@ -166,9 +236,31 @@ impl TurnTrace {
 impl Drop for TurnTrace {
     fn drop(&mut self) {
         info!(
-            "[Codex] {} stage={} elapsed_ms={} accepted_ms={:?} first_agent_text_ms={:?} last_event_ms={:?} retries={} last_retry={} unmatched_completions={}",
-            self.operation, self.stage, self.started.elapsed().as_millis(), self.accepted_ms,
-            self.first_text_ms, self.last_event_ms, self.retries, self.retry_kind, self.unmatched_completions
+            concat!(
+                "[Codex] {} stage={} elapsed_ms={} slot_ms={:?} server_ready_ms={:?} ",
+                "account_ready_ms={:?} thread_ready_ms={:?} accepted_ms={:?} ",
+                "first_agent_text_ms={:?} last_event_ms={:?} retries={} last_retry={} ",
+                "failure={} unmatched_completions={} input_tokens={:?} cached_input_tokens={:?} ",
+                "output_tokens={:?} reasoning_tokens={:?}"
+            ),
+            self.operation,
+            self.stage,
+            self.started.elapsed().as_millis(),
+            self.slot_ms,
+            self.server_ms,
+            self.account_ms,
+            self.thread_ms,
+            self.accepted_ms,
+            self.first_text_ms,
+            self.last_event_ms,
+            self.retries,
+            self.retry_kind,
+            self.failure_kind,
+            self.unmatched_completions,
+            self.input_tokens,
+            self.cached_tokens,
+            self.output_tokens,
+            self.reasoning_tokens
         );
     }
 }
@@ -381,8 +473,8 @@ impl CodexAppServer {
                 }
                 Err(e) => {
                     warn!(
-                        "[Codex] Ignoring malformed app-server line: {} ({})",
-                        trimmed, e
+                        "[Codex] Ignoring malformed app-server JSON at column {}",
+                        e.column()
                     );
                 }
             }
@@ -515,6 +607,7 @@ impl CodexAppServer {
         model: &str,
         trace: &mut TurnTrace,
     ) -> Result<String, String> {
+        trace.server_ms = Some(trace.started.elapsed().as_millis());
         trace.stage = "account";
         // Check every turn, including probes, in case another client switched
         // the login after model discovery. Never fall back to API-key billing.
@@ -524,6 +617,7 @@ impl CodexAppServer {
                     .to_string(),
             );
         }
+        trace.account_ms = Some(trace.started.elapsed().as_millis());
         let runtime_dir = CodexProvider::runtime_dir();
         let developer_instructions =
             CodexProvider::build_developer_instructions(transform_instruction);
@@ -571,6 +665,7 @@ impl CodexAppServer {
             .ok_or_else(|| "Codex thread/start returned no thread id".to_string())?
             .to_string();
 
+        trace.thread_ms = Some(trace.started.elapsed().as_millis());
         trace.stage = "turn_start";
         let turn_result = self
             .request(
@@ -661,6 +756,19 @@ pub struct CodexProvider;
 impl CodexProvider {
     pub fn new() -> Self {
         Self
+    }
+
+    // Only the live dictation command opts in. Keep the existing budget for
+    // longer input, custom prompts, translation, meetings and file work.
+    pub(crate) fn live_timeout_secs(prompt_type: &str, custom: Option<&str>, text: &str) -> u64 {
+        if matches!(prompt_type, "lightPolish" | "")
+            && custom.is_none_or(|value| value.trim().is_empty())
+            && text.chars().nth(SHORT_POLISH_MAX_CHARS).is_none()
+        {
+            SHORT_POLISH_TIMEOUT_SECS
+        } else {
+            PROCESS_TIMEOUT_SECS
+        }
     }
 
     fn runtime_dir() -> PathBuf {
@@ -840,12 +948,8 @@ impl CodexProvider {
                 Either::Right((result, _)) => result,
             }
         };
-        let output = response.map_err(|_| {
-            format!(
-                "Codex polishing test timed out (stage={}, retries={})",
-                trace.stage, trace.retries
-            )
-        })??;
+        let output =
+            response.map_err(|_| trace.timeout_message("Codex polishing test timed out"))??;
 
         if output.trim() != PROBE_EXPECTED {
             return Err("Codex returned an unexpected polishing result".to_string());
@@ -946,6 +1050,9 @@ impl LlmProvider for CodexProvider {
             });
         }
 
+        let mut trace = TurnTrace::new("polish");
+        trace.stage = "slot";
+        let budget_secs = config.provider.timeout_secs.min(PROCESS_TIMEOUT_SECS);
         POLISH_REQUESTED.notify_waiters();
         let mut lease = match lease_server().await {
             Ok(lease) => lease,
@@ -957,8 +1064,10 @@ impl LlmProvider for CodexProvider {
             text.chars().count()
         );
 
-        let mut trace = TurnTrace::new("polish");
-        let result = timeout(Duration::from_secs(PROCESS_TIMEOUT_SECS), async {
+        trace.slot_ms = Some(trace.started.elapsed().as_millis());
+        trace.stage = "server";
+        let budget = Duration::from_secs(budget_secs).saturating_sub(trace.started.elapsed());
+        let result = timeout(budget, async {
             let server = Self::ensure_server(&mut lease.slot).await?;
             server
                 .transform(
@@ -988,10 +1097,7 @@ impl LlmProvider for CodexProvider {
             Ok(Err(e)) => Ok(Self::fallback(text, e)),
             Err(_) => Ok(Self::fallback(
                 text,
-                format!(
-                    "Codex timed out after {} seconds (stage={}, retries={})",
-                    PROCESS_TIMEOUT_SECS, trace.stage, trace.retries
-                ),
+                trace.timeout_message(&format!("Codex timed out after {} seconds", budget_secs)),
             )),
         }
     }
@@ -1129,7 +1235,9 @@ mod tests {
                         emit_mock(json!({"id": id, "result": {"turn": {"id": "turn"}}}));
                         emit_mock(json!({"method": "error", "params": {
                             "threadId": "thread", "turnId": "turn", "willRetry": true,
-                            "error": {"message": "stream disconnected before completion"}
+                            "error": {"message": "Reconnecting... 1/5", "codexErrorInfo": {
+                                "responseStreamDisconnected": {"httpStatusCode": null}
+                            }}
                         }}));
                         emit_mock(json!({"method":"item/agentMessage/delta", "params":{
                             "threadId":"thread", "turnId":"turn", "itemId":"answer","delta":"incomplete"
@@ -1162,6 +1270,17 @@ mod tests {
                         "item": {"type": "agentMessage", "id": "answer", "text": "Polished final text.", "phase": "final_answer"}
                     }}));
                     emit_mock(json!({"id": id, "result": {"turn": {"id": "turn"}}}));
+                    emit_mock(json!({"method": "thread/tokenUsage/updated", "params": {
+                        "threadId": "thread", "turnId": "turn", "tokenUsage": {"total": {
+                            "inputTokens": 2024, "cachedInputTokens": 1024, "outputTokens": 20,
+                            "reasoningOutputTokens": 8
+                        }}
+                    }}));
+                    emit_mock(json!({"method": "thread/tokenUsage/updated", "params": {
+                        "threadId": "thread", "turnId": "old-turn", "tokenUsage": {"total": {
+                            "inputTokens": 7000
+                        }}
+                    }}));
                     emit_mock(json!({"method": "turn/completed", "params": {
                         "threadId": "thread", "turn": {"id": "turn", "status": "completed", "items": []}
                     }}));
@@ -1231,6 +1350,20 @@ mod tests {
             assert_eq!(trace.stage, "turn_completed");
             assert!(trace.first_text_ms.is_some());
             assert_eq!(trace.unmatched_completions, 1);
+            let offsets = [
+                trace.server_ms,
+                trace.account_ms,
+                trace.thread_ms,
+                trace.accepted_ms,
+                trace.first_text_ms,
+                trace.last_event_ms,
+            ]
+            .map(Option::unwrap);
+            assert!(offsets.windows(2).all(|pair| pair[0] <= pair[1]));
+            assert_eq!(trace.input_tokens, Some(2024));
+            assert_eq!(trace.cached_tokens, Some(1024));
+            assert_eq!(trace.output_tokens, Some(20));
+            assert_eq!(trace.reasoning_tokens, Some(8));
         });
     }
 
@@ -1254,10 +1387,61 @@ mod tests {
                 assert_eq!(trace.retries, retries);
                 assert_eq!(trace.first_text_ms.is_some(), scenario == "partial_turn");
                 if retries > 0 {
-                    assert_eq!(trace.retry_kind, "connection");
+                    assert_eq!(trace.retry_kind, "stream_disconnected");
+                    assert!(trace
+                        .timeout_message("timeout")
+                        .contains("last_retry=stream_disconnected"));
                 }
             }
         });
+    }
+
+    #[test]
+    fn short_live_budget_counts_unicode_and_excludes_other_scenes() {
+        let short = "字".repeat(300);
+        let budget = CodexProvider::live_timeout_secs;
+        assert_eq!(budget("lightPolish", None, &short), 12);
+        assert_eq!(budget("", Some(""), "test"), 12);
+        assert_eq!(budget("lightPolish", None, &(short.clone() + "字")), 45);
+        assert_eq!(budget("lightPolish", Some("Custom"), "test"), 45);
+        for other in [
+            "translate",
+            "professionalPolish",
+            "meetingSecretary",
+            "custom",
+        ] {
+            assert_eq!(budget(other, None, "test"), 45);
+        }
+    }
+
+    #[test]
+    fn retry_reasons_use_structured_codes_without_echoing_details() {
+        for (code, expected) in [
+            (
+                json!({"responseStreamConnectionFailed":{"httpStatusCode":null}}),
+                "stream_connection",
+            ),
+            (
+                json!({"httpConnectionFailed":{"httpStatusCode":429}}),
+                "rate_limit",
+            ),
+            (
+                json!({"httpConnectionFailed":{"httpStatusCode":503}}),
+                "server",
+            ),
+            (json!("unauthorized"), "login"),
+            (json!("modelNotFound"), "model"),
+            (json!("serverOverloaded"), "server"),
+            (json!("unknown future code"), "other"),
+        ] {
+            let error = json!({"message":"Reconnecting... 1/5","codexErrorInfo":code,
+                "additionalDetails":"private details"});
+            assert_eq!(codex_error_kind(&error), expected);
+        }
+        assert_eq!(
+            codex_error_kind(&json!({"message":"stream disconnected before completion"})),
+            "connection"
+        );
     }
 
     #[test]
@@ -1333,7 +1517,7 @@ mod tests {
                 ("transform", "unexpected polishing result"),
                 (
                     "stalled_probe",
-                    "test timed out (stage=awaiting_text, retries=0)",
+                    "test timed out (stage=awaiting_text, retries=0, last_retry=none)",
                 ),
             ] {
                 let slot = Mutex::new(Some(mock_server(scenario).await));
@@ -1394,7 +1578,7 @@ mod tests {
     }
 
     #[test]
-    fn api_key_login_returns_raw_transcript_without_inference() {
+    fn auth_failure_and_stalled_turn_return_raw_then_allow_recovery() {
         runtime().block_on(async {
             *app_server_slot().lock().await = Some(mock_server("api_key").await);
             let mut config = LlmConfig::default();
@@ -1408,9 +1592,29 @@ mod tests {
             assert!(response.error.unwrap().contains("ChatGPT"));
             assert!(app_server_slot().lock().await.is_none());
 
+            // Exercise the real provider timeout, including cleanup of a partially
+            // received reply. Do not retry the transcript automatically.
+            *app_server_slot().lock().await = Some(mock_server("partial_turn").await);
+            config.provider.timeout_secs = 1;
+            let response = timeout(
+                Duration::from_secs(3),
+                CodexProvider::new().process_text("raw transcript", &config),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(!response.success);
+            assert_eq!(response.text, "raw transcript");
+            let message = response.error.unwrap();
+            assert!(message.contains("timed out after 1 seconds"));
+            assert!(message.contains("stage=awaiting_completion"));
+            assert!(message.contains("last_retry=stream_disconnected"));
+            assert!(app_server_slot().lock().await.is_none());
+
             // A later successful ChatGPT connection must work after the failure,
             // and its healthy process can serve the following dictation too.
             *app_server_slot().lock().await = Some(mock_server("transform").await);
+            config.provider.timeout_secs = 3600;
             for _ in 0..2 {
                 let response = CodexProvider::new()
                     .process_text("原始识别文字", &config)

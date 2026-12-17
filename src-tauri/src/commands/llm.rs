@@ -683,7 +683,14 @@ pub async fn llm_process_text_for_scene_with_progress(
         user_prompt.chars().count()
     );
 
-    // 构建 LlmConfig
+    // Leave the outer command guard unchanged. Codex enforces the shorter
+    // live deadline itself so that it can return the raw text and precise stage.
+    let timeout_secs = 3600_u64;
+    let provider_timeout_secs = if provider_meta.id == "codex" {
+        crate::llm::CodexProvider::live_timeout_secs(&prompt_type, custom_prompt.as_deref(), &text)
+    } else {
+        timeout_secs
+    };
     let llm_config = crate::llm::LlmConfig {
         enabled: true,
         provider: crate::llm::LlmProviderConfig {
@@ -695,7 +702,7 @@ pub async fn llm_process_text_for_scene_with_progress(
             base_url: provider_instance.base_url.clone(),
             api_key: provider_instance.api_key.clone(),
             model: llm_config.model.clone(),
-            timeout_secs: 3600, // 60分钟，大文本处理需要足够时间
+            timeout_secs: provider_timeout_secs,
         },
         system_prompt: user_prompt.clone(),
         max_tokens: llm_config.max_tokens,
@@ -715,8 +722,7 @@ pub async fn llm_process_text_for_scene_with_progress(
         LlmService::from_provider_instance(llm_config.clone(), provider_meta, provider_instance)?;
 
     // 获取超时时间
-    let timeout_secs = llm_config.provider.timeout_secs;
-    let timeout = std::time::Duration::from_secs(timeout_secs as u64);
+    let timeout = std::time::Duration::from_secs(timeout_secs);
 
     // 创建进度 channel（容量 16，足够缓冲进度事件）
     let (progress_tx, mut progress_rx) = mpsc::channel::<LlmProgressEvent>(16);

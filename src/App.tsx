@@ -1338,6 +1338,16 @@ function App() {
       // 只有配置了 LLM 且未双击跳过才调用处理流程
       if (hasLlmProfile && !shouldSkipLlm) {
         const codexModel = config?.globalModelConfig?.llm?.providerId === 'codex' ? llmModelId : undefined;
+        // Match the live Codex deadline in Rust. Count Unicode characters, including emoji.
+        const trackShortPolish = codexModel && !currentScene?.customPrompt?.trim()
+          && (currentScene?.promptType || 'lightPolish') === 'lightPolish'
+          && Array.from(recognizedText).length <= 300;
+        let polishStart: number | undefined;
+        const recordPolish = (success: boolean, error?: unknown) => {
+          if (!codexModel) return;
+          const elapsed = polishStart === undefined ? undefined : performance.now() - polishStart;
+          recordCodexResult({ model: codexModel, problem: success ? null : codexProblem(error) }, elapsed);
+        };
         try {
           // 获取提示词（前端合并逻辑）
           const defaultPresets = getDefaultPresets(t);
@@ -1372,10 +1382,9 @@ function App() {
 
           log.debug(`[LLM] Final prompt length: ${finalPrompt?.length || 0} chars`);
 
+          if (trackShortPolish) polishStart = performance.now();
           const response = await processTextForSceneWithProgress(scene.id, recognizedText, finalPrompt);
-          if (codexModel) {
-            recordCodexResult({ model: codexModel, problem: response.success ? null : codexProblem(response.error) });
-          }
+          recordPolish(response.success, response.error);
           if (response.success) {
             llmResult = { processed: true, text: response.text };
           } else {
@@ -1415,7 +1424,7 @@ function App() {
             }
           }
         } catch (error) {
-          if (codexModel) recordCodexResult({ model: codexModel, problem: codexProblem(error) });
+          recordPolish(false, error);
           log.error(`processTextForSceneWithProgress error: ${error}`);
           llmFailed = true;
 

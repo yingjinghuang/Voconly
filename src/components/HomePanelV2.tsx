@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Scene, GlobalModelConfig, AsrApiConfig, AsrApiIssue } from '../types';
-import { checkCodex, useCodexHealth } from '../services/codexHealth';
+import { checkCodex, shortPolishStats, useCodexHealth } from '../services/codexHealth';
 import { testCodexPolishing } from '../services/llm';
 import { getFullStats, type FullStats } from '../services/history';
 import { ACTIVITY_WEEKS, TYPING_BASELINE, activityLevel, activityWeeks, dateFromKey, localDateKey, outputMetrics } from '../utils/homeStats';
@@ -251,6 +251,8 @@ export default function HomePanelV2({
   const codexModel = llmReady && llm?.providerId === 'codex' ? llm.model : undefined;
   const checking = useCodexHealth(state => state.checking);
   const recent = useCodexHealth(state => codexModel ? state.results.get(codexModel) : undefined);
+  const samples = useCodexHealth(state => codexModel ? state.samples.get(codexModel) : undefined);
+  const polishStats = shortPolishStats(samples);
   const probing = !!codexModel && checking === codexModel;
   const polishStatus = !llmReady ? 'personalHome.notConfigured'
     : probing ? 'codexCheck.testing'
@@ -363,6 +365,14 @@ export default function HomePanelV2({
                     <p className="mb-1.5 text-gray-500">{t('codexCheck.passed', { ms: recent.elapsedMs })}</p>
                   )}
                 </div>
+                {polishStats && (
+                  <p className="mb-1.5 leading-relaxed text-gray-600" title={t('codexCheck.statsHint')}>
+                    {t(polishStats.medianMs === null ? 'codexCheck.noSuccess' : 'codexCheck.stats', {
+                      runs: polishStats.runs, failed: polishStats.failed,
+                      seconds: polishStats.medianMs === null ? '' : (polishStats.medianMs / 1000).toFixed(2),
+                    })}
+                  </p>
+                )}
                 <button type="button" disabled={!!checking} title={t('codexCheck.hint')}
                   className="font-medium text-gray-700 underline underline-offset-2 disabled:opacity-50"
                   onClick={() => checkCodex(codexModel, testCodexPolishing)}>
