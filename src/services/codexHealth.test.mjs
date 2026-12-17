@@ -12,6 +12,8 @@ test('Codex reports actionable causes without saving the backend message', async
     ["Model 'x' is not supported", 'model'],
     ['Codex is busy with another request', 'busy'],
     ['Codex polishing test timed out', 'timeout'],
+    ['Codex timed out after 45 seconds (stage=awaiting_text, retries=1)', 'waitingForText'],
+    ['Codex timed out after 45 seconds (stage=awaiting_completion, retries=0)', 'waitingForCompletion'],
     ['TLS certificate error', 'network'],
     ['Codex returned an unexpected polishing result', 'output'],
     ['Codex completed without returning text', 'output'],

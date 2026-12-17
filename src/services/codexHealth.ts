@@ -5,6 +5,8 @@ import { create } from 'zustand';
 export function codexProblem(error: unknown) {
   const message = String(error);
   if (/busy with another request/i.test(message)) return 'busy';
+  if (message.includes('stage=awaiting_text')) return 'waitingForText';
+  if (message.includes('stage=awaiting_completion')) return 'waitingForCompletion';
   if (/timed? ?out|etimedout|超时/i.test(message)) return 'timeout';
   if (/usage limit|rate.?limit|quota|too many requests|\b429\b/i.test(message)) return 'limit';
   if (/sign[ -]?in|signed in|unauthori[sz]ed|authenticat|api key|token expired|\b401\b/i.test(message)) return 'login';

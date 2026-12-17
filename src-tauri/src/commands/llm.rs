@@ -281,6 +281,23 @@ pub async fn llm_process_file_text(
     Ok(result)
 }
 
+// Timeouts and raw-text fallbacks should not inflate future progress estimates.
+fn record_processing_time(
+    performance: &LlmPerformanceState,
+    result: &Result<LlmResponse, String>,
+    model: &str,
+    text_len: u32,
+    start: Instant,
+) {
+    let elapsed_ms = start.elapsed().as_millis() as f64;
+    if matches!(result, Ok(response) if response.success) {
+        performance.0.record(model, text_len, elapsed_ms);
+        info!("[LLM] Process completed in {:.0}ms for {} chars", elapsed_ms, text_len);
+    } else {
+        info!("[LLM] Processing failed after {:.0}ms for {} chars, excluded from estimates", elapsed_ms, text_len);
+    }
+}
+
 async fn process_text_with_shared_config(
     services: State<'_, AppServices>,
     llm_performance: State<'_, LlmPerformanceState>,
@@ -488,13 +505,7 @@ async fn process_text_with_shared_config(
         .await
         .map_err(|_| format!("LLM 请求超时（{}秒）", timeout_secs))?;
 
-    // 记录性能数据（使用毫秒）
-    let elapsed_ms = start_time.elapsed().as_millis() as f64;
-    llm_performance.0.record(&model_id, text_len, elapsed_ms);
-    info!(
-        "[LLM] Process completed in {:.0}ms for {} chars",
-        elapsed_ms, text_len
-    );
+    record_processing_time(&llm_performance, &result, &model_id, text_len, start_time);
 
     result
 }
@@ -754,13 +765,7 @@ pub async fn llm_process_text_for_scene_with_progress(
     .await
     .map_err(|_| format!("LLM 请求超时（{}秒）", timeout_secs))?;
 
-    // 记录性能数据（使用毫秒）
-    let elapsed_ms = start_time.elapsed().as_millis() as f64;
-    llm_performance.0.record(&model_id, text_len, elapsed_ms);
-    info!(
-        "[LLM] Process completed in {:.0}ms for {} chars",
-        elapsed_ms, text_len
-    );
+    record_processing_time(&llm_performance, &result, &model_id, text_len, start_time);
 
     // 根据 output_script 配置进行繁简转换
     if output_script == "zh-TW" {

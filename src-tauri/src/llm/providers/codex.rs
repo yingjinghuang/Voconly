@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, MutexGuard, Notify};
@@ -95,6 +95,82 @@ fn event_matches_turn(params: &Value, thread_id: &str, turn_id: &str) -> bool {
             .or_else(|| params.pointer("/turn/id"))
             .and_then(Value::as_str)
             == Some(turn_id)
+}
+
+// All times are offsets from the start of this operation. Keep only timings,
+// counts and fixed labels, never RPC payloads, account IDs or dictated text.
+struct TurnTrace {
+    started: Instant,
+    operation: &'static str,
+    stage: &'static str,
+    accepted_ms: Option<u128>,
+    first_text_ms: Option<u128>,
+    last_event_ms: Option<u128>,
+    retries: usize,
+    retry_kind: &'static str,
+    unmatched_completions: usize,
+}
+
+impl TurnTrace {
+    fn new(operation: &'static str) -> Self {
+        Self {
+            started: Instant::now(),
+            operation,
+            stage: "server",
+            accepted_ms: None,
+            first_text_ms: None,
+            last_event_ms: None,
+            retries: 0,
+            retry_kind: "none",
+            unmatched_completions: 0,
+        }
+    }
+
+    fn observe(&mut self, method: &str, params: &Value) {
+        let now = self.started.elapsed().as_millis();
+        self.last_event_ms = Some(now);
+        if method == "error" && params["willRetry"] == true {
+            self.retries += 1;
+            let detail = params["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            self.retry_kind = if detail.contains("429") || detail.contains("rate limit") {
+                "rate_limit"
+            } else if detail.contains("timed out") || detail.contains("timeout") {
+                "timeout"
+            } else if ["connection", "disconnect", "network", "tls", "dns"]
+                .iter()
+                .any(|term| detail.contains(*term))
+            {
+                "connection"
+            } else {
+                "other"
+            };
+        }
+        let text = match method {
+            "item/agentMessage/delta" => params["delta"].as_str(),
+            "item/completed" if params["item"]["type"] == "agentMessage" => {
+                params["item"]["text"].as_str()
+            }
+            _ => None,
+        };
+        if text.is_some_and(|s| !s.trim().is_empty()) {
+            self.first_text_ms.get_or_insert(now);
+            self.stage = "awaiting_completion";
+        }
+    }
+}
+
+// Also runs when a timeout or interrupted probe drops the pending future.
+impl Drop for TurnTrace {
+    fn drop(&mut self) {
+        info!(
+            "[Codex] {} stage={} elapsed_ms={} accepted_ms={:?} first_agent_text_ms={:?} last_event_ms={:?} retries={} last_retry={} unmatched_completions={}",
+            self.operation, self.stage, self.started.elapsed().as_millis(), self.accepted_ms,
+            self.first_text_ms, self.last_event_ms, self.retries, self.retry_kind, self.unmatched_completions
+        );
+    }
 }
 
 #[derive(Default)]
@@ -437,7 +513,9 @@ impl CodexAppServer {
         text: &str,
         transform_instruction: &str,
         model: &str,
+        trace: &mut TurnTrace,
     ) -> Result<String, String> {
+        trace.stage = "account";
         // Check every turn, including probes, in case another client switched
         // the login after model discovery. Never fall back to API-key billing.
         if self.account_type().await?.as_deref() != Some("chatgpt") {
@@ -483,6 +561,7 @@ impl CodexAppServer {
             thread_params.insert("model".to_string(), Value::String(model.to_string()));
         }
 
+        trace.stage = "thread_start";
         let thread_result = self
             .request("thread/start", Value::Object(thread_params))
             .await?;
@@ -492,6 +571,7 @@ impl CodexAppServer {
             .ok_or_else(|| "Codex thread/start returned no thread id".to_string())?
             .to_string();
 
+        trace.stage = "turn_start";
         let turn_result = self
             .request(
                 "turn/start",
@@ -509,6 +589,8 @@ impl CodexAppServer {
             .ok_or_else(|| "Codex turn/start returned no turn id".to_string())?
             .to_string();
 
+        trace.accepted_ms = Some(trace.started.elapsed().as_millis());
+        trace.stage = "awaiting_text";
         let mut output = TurnOutput::default();
 
         loop {
@@ -517,8 +599,12 @@ impl CodexAppServer {
             let params = event.get("params").unwrap_or(&Value::Null);
 
             if !event_matches_turn(params, &thread_id, &turn_id) {
+                if method == "turn/completed" {
+                    trace.unmatched_completions += 1;
+                }
                 continue;
             }
+            trace.observe(method, params);
 
             match method {
                 "item/agentMessage/delta" => {
@@ -530,6 +616,7 @@ impl CodexAppServer {
                     }
                 }
                 "turn/completed" => {
+                    trace.stage = "turn_completed";
                     let status = params
                         .pointer("/turn/status")
                         .and_then(Value::as_str)
@@ -548,9 +635,15 @@ impl CodexAppServer {
                             output.complete_item(item);
                         }
                     }
-                    return output.finish();
+                    let result = output.finish();
+                    if result.is_ok() && trace.first_text_ms.is_none() {
+                        // Some servers return text only inside turn/completed.
+                        trace.first_text_ms = trace.last_event_ms;
+                    }
+                    return result;
                 }
                 "error" if params.get("willRetry").and_then(Value::as_bool) != Some(true) => {
+                    trace.stage = "turn_error";
                     return Err(params
                         .pointer("/error/message")
                         .and_then(Value::as_str)
@@ -734,20 +827,25 @@ impl CodexProvider {
                 .map_err(|_| "Codex is busy with another request".to_string())?,
             reusable: false,
         };
-        let output = {
+        let mut trace = TurnTrace::new("probe");
+        let response = {
             let run = std::pin::pin!(timeout(budget, async {
                 let server = Self::ensure_server(&mut lease.slot).await?;
                 server
-                    .transform(PROBE_INPUT, PROBE_INSTRUCTION, model)
+                    .transform(PROBE_INPUT, PROBE_INSTRUCTION, model, &mut trace)
                     .await
             }));
             match select(interrupted, run).await {
                 Either::Left(_) => return Err("Codex is busy with another request".to_string()),
-                Either::Right((result, _)) => {
-                    result.map_err(|_| "Codex polishing test timed out".to_string())??
-                }
+                Either::Right((result, _)) => result,
             }
         };
+        let output = response.map_err(|_| {
+            format!(
+                "Codex polishing test timed out (stage={}, retries={})",
+                trace.stage, trace.retries
+            )
+        })??;
 
         if output.trim() != PROBE_EXPECTED {
             return Err("Codex returned an unexpected polishing result".to_string());
@@ -859,10 +957,16 @@ impl LlmProvider for CodexProvider {
             text.chars().count()
         );
 
+        let mut trace = TurnTrace::new("polish");
         let result = timeout(Duration::from_secs(PROCESS_TIMEOUT_SECS), async {
             let server = Self::ensure_server(&mut lease.slot).await?;
             server
-                .transform(text, &transform_instruction, &config.provider.model)
+                .transform(
+                    text,
+                    &transform_instruction,
+                    &config.provider.model,
+                    &mut trace,
+                )
                 .await
         })
         .await;
@@ -884,7 +988,10 @@ impl LlmProvider for CodexProvider {
             Ok(Err(e)) => Ok(Self::fallback(text, e)),
             Err(_) => Ok(Self::fallback(
                 text,
-                format!("Codex timed out after {} seconds", PROCESS_TIMEOUT_SECS),
+                format!(
+                    "Codex timed out after {} seconds (stage={}, retries={})",
+                    PROCESS_TIMEOUT_SECS, trace.stage, trace.retries
+                ),
             )),
         }
     }
@@ -1018,6 +1125,18 @@ mod tests {
                         }}));
                         continue;
                     }
+                    if scenario == "partial_turn" {
+                        emit_mock(json!({"id": id, "result": {"turn": {"id": "turn"}}}));
+                        emit_mock(json!({"method": "error", "params": {
+                            "threadId": "thread", "turnId": "turn", "willRetry": true,
+                            "error": {"message": "stream disconnected before completion"}
+                        }}));
+                        emit_mock(json!({"method":"item/agentMessage/delta", "params":{
+                            "threadId":"thread", "turnId":"turn", "itemId":"answer","delta":"incomplete"
+                        }}));
+                        std::thread::sleep(Duration::from_secs(30));
+                        return;
+                    }
                     if scenario == "error" {
                         emit_mock(json!({"id": id, "result": {"turn": {"id": "turn"}}}));
                         emit_mock(json!({"method": "error", "params": {
@@ -1100,14 +1219,44 @@ mod tests {
     fn transform_uses_current_turn_and_authoritative_agent_text() {
         runtime().block_on(async {
             let mut server = mock_server("transform").await;
+            let mut trace = TurnTrace::new("test");
             let output = timeout(
                 Duration::from_secs(2),
-                server.transform("raw text", "Polish text", "default"),
+                server.transform("raw text", "Polish text", "default", &mut trace),
             )
             .await
             .unwrap()
             .unwrap();
             assert_eq!(output, "Polished final text.");
+            assert_eq!(trace.stage, "turn_completed");
+            assert!(trace.first_text_ms.is_some());
+            assert_eq!(trace.unmatched_completions, 1);
+        });
+    }
+
+    #[test]
+    fn timeout_trace_distinguishes_silence_from_incomplete_output() {
+        runtime().block_on(async {
+            for (scenario, stage, retries) in [
+                ("stalled_probe", "awaiting_text", 0),
+                ("partial_turn", "awaiting_completion", 1),
+            ] {
+                let mut server = mock_server(scenario).await;
+                let mut trace = TurnTrace::new("test");
+                let result = timeout(
+                    Duration::from_millis(750),
+                    server.transform(PROBE_INPUT, PROBE_INSTRUCTION, "selected-model", &mut trace),
+                )
+                .await;
+                assert!(result.is_err(), "must not return a partial answer");
+                assert!(trace.accepted_ms.is_some());
+                assert_eq!(trace.stage, stage);
+                assert_eq!(trace.retries, retries);
+                assert_eq!(trace.first_text_ms.is_some(), scenario == "partial_turn");
+                if retries > 0 {
+                    assert_eq!(trace.retry_kind, "connection");
+                }
+            }
         });
     }
 
@@ -1123,9 +1272,10 @@ mod tests {
     fn terminal_error_returns_immediately_without_turn_completed() {
         runtime().block_on(async {
             let mut server = mock_server("error").await;
+            let mut trace = TurnTrace::new("test");
             let error = timeout(
                 Duration::from_secs(2),
-                server.transform("raw text", "Polish text", "default"),
+                server.transform("raw text", "Polish text", "default", &mut trace),
             )
             .await
             .unwrap()
@@ -1181,7 +1331,10 @@ mod tests {
                 ("api_key", "ChatGPT"),
                 ("error", "usage limit"),
                 ("transform", "unexpected polishing result"),
-                ("stalled_probe", "test timed out"),
+                (
+                    "stalled_probe",
+                    "test timed out (stage=awaiting_text, retries=0)",
+                ),
             ] {
                 let slot = Mutex::new(Some(mock_server(scenario).await));
                 let error = CodexProvider::probe(
