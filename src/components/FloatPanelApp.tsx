@@ -259,6 +259,7 @@ interface StreamingTextEvent {
 }
 
 interface StreamingErrorEvent {
+  recoverable?: boolean;
   error: string;
   savedText: string;
 }
@@ -346,6 +347,8 @@ export default function FloatPanelApp() {
 
   // 追踪当前状态（用于事件处理器中检查，避免 closure 问题）
   const statusRef = useRef<RecorderStatus>('idle');
+  const micReady = useRef(false);
+  const [pendingSegment, setPendingSegment] = useState(false);
 
   // 分段转录开关（用于控制 VAD 停顿时的状态指示器，默认 true）
   const segmentTranscribeEnabledRef = useRef(true);
@@ -685,6 +688,7 @@ export default function FloatPanelApp() {
           log.debug(`[SegmentTranscribe] Using default value: true (received: ${newState.segmentTranscribe})`);
         }
 
+        if (newState.status !== 'recording') micReady.current = false;
         setState(prev => {
           log.debug(`[STATE] prev.status="${prev.status}", prev.isTranscribing=${prev.isTranscribing} → new.status="${newState.status}", new.isTranscribing=${newState.isTranscribing}`);
 
@@ -727,11 +731,8 @@ export default function FloatPanelApp() {
             setIsAwaitingTranscribe(false);
             prevVoiceDetectedRef.current = false;
             setVoiceDetected(false);
-            // 【修复】新录音开始时，假设麦克风正在初始化，显示"未准备好"状态
-            // 避免"准备好 → 未准备好 → 准备好"的闪烁
-            // 当收到 recording-started 事件后，会切换为"准备好"
-            setIsMicrophoneInitializing(true);
-            log.debug('[MicInit] 新录音开始，设置 isMicrophoneInitializing=true（假设麦克风正在初始化）');
+            // A warm worker can acknowledge Start before this window is shown.
+            setIsMicrophoneInitializing(!micReady.current);
             // 【Session ID 模式】结束当前会话，旧动画自动过期
             sessionRef.current = null;
             estimatedTimeRef.current = 0;
@@ -791,6 +792,7 @@ export default function FloatPanelApp() {
           }
         }
 
+        micReady.current = false;
         setIsHiding(true);
 
         // 如果进度还没走完，等待动画完成（50ms + 缓冲）
@@ -838,6 +840,8 @@ export default function FloatPanelApp() {
     // 【新设计】监听麦克风初始化事件：显示红灯 + 灰色波浪
     unlistenPromises.push(
       listen<void>('microphone-initializing', () => {
+        micReady.current = false;
+        setPendingSegment(false);
         log.debug('[Microphone] Received microphone-initializing event, showing red light');
         setIsMicrophoneInitializing(true);
       }).catch((e) => {
@@ -849,6 +853,8 @@ export default function FloatPanelApp() {
     // 【新设计】监听录音开始事件：切换为绿灯 + 白色波浪
     unlistenPromises.push(
       listen<void>('recording-started', () => {
+        micReady.current = true;
+        setPendingSegment(false);
         log.debug('[Microphone] Received recording-started event, switching to green light');
         setIsMicrophoneInitializing(false);
       }).catch((e) => {
@@ -1127,6 +1133,10 @@ export default function FloatPanelApp() {
     // 流式错误事件
     unlistenPromises.push(
       listen<StreamingErrorEvent>('streaming-error', (event) => {
+        if (event.payload.recoverable) {
+          setPendingSegment(true);
+          return;
+        }
         log.error(`Received streaming-error: ${event.payload.error}`);
 
         // Memory errors have a dedicated dialog in the main window.
@@ -1669,7 +1679,9 @@ export default function FloatPanelApp() {
   const displayedStatusText =
     isMicrophoneInitializing && state.status === 'recording'
       ? t('transcribe.status.initializing')
-      : statusConfig.text;
+      : pendingSegment && state.status === 'recording'
+        ? t('transcribe.status.gap')
+        : statusConfig.text;
   const showWaveform = state.status === 'recording';
   const waveformActive = voiceDetected && state.status === 'recording';
   const showProgress = state.status === 'transcribing';
@@ -1832,7 +1844,7 @@ export default function FloatPanelApp() {
               )}
             <div className="status-row">
               <span className={`status-dot ${actualDotClass}`} />
-              <span className={`status-text ${statusTextClass}`} title={displayedStatusText}>{displayedStatusText}</span>
+              <span className={`status-text ${statusTextClass}`} title={pendingSegment && state.status === 'recording' ? t('transcribe.status.gapHint') : displayedStatusText}>{displayedStatusText}</span>
             </div>
             {showWaveform && <Waveform isActive={waveformActive} isUnavailable={isWaveformUnavailable} />}
             {showRecordingControls && (

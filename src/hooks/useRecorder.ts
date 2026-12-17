@@ -119,8 +119,10 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
     try {
       // Capture the intended editor before the start cue. The backend keeps
       // this shortcut-time target through the short sound delay.
+      let rapid = false;
       try {
-        await invoke('prepare_recording_target');
+        const target = await invoke<{ rapid: boolean }>('prepare_recording_target');
+        rapid = target?.rapid === true;
       } catch (error) {
         log.warn(`Failed to prepare recording target; start command will fall back: ${error}`);
       }
@@ -136,8 +138,12 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderReturn
         // Use VAD-based recording from Rust backend
         console.log(`[TIMING] [Recorder] 调用 startVadRecording 前 - elapsed: ${performance.now() - startTime}ms`);
         const invokeStart = performance.now();
-        if (soundCuesEnabled) void scheduleStartCue();
-        const success = await startVadRecording(effectiveSceneId, soundCuesEnabled);
+        // Open the input before creating a potentially slow Web Audio output.
+        // Quick recording skips only the start tone and its 155 ms guard.
+        const cue = soundCuesEnabled && !rapid;
+        const pending = startVadRecording(effectiveSceneId, cue);
+        if (cue) window.setTimeout(() => void scheduleStartCue(invokeStart), 0);
+        const success = await pending;
         const invokeEnd = performance.now();
         console.log(`[TIMING] [Recorder] 调用 startVadRecording 后 - elapsed: ${performance.now() - startTime}ms (invoke耗时: ${invokeEnd - invokeStart}ms)`);
 

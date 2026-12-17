@@ -1007,6 +1007,53 @@ impl CodexProvider {
             .ok_or_else(|| "Codex app-server is unavailable".to_string())
     }
 
+    // Warm only the local stdio process and its account handshake. No thread,
+    // model turn or transcript is created. Live edits interrupt this task.
+    pub(crate) fn prepare_for_dictation(reason: &'static str) {
+        tokio::spawn(async move {
+            let start = Instant::now();
+            let result = Self::prepare_idle(
+                app_server_slot(), &POLISH_REQUESTED, CodexAppServer::start(),
+            ).await;
+            info!(target: "voconly::codex_metrics",
+                "[Codex] warmup reason={} result={} elapsed_ms={}",
+                reason, result, start.elapsed().as_millis());
+        });
+    }
+
+    async fn prepare_idle(
+        slot: &Mutex<Option<CodexAppServer>>,
+        interrupt: &Notify,
+        start: impl std::future::Future<Output = Result<CodexAppServer, String>>,
+    ) -> &'static str {
+        let interrupted = std::pin::pin!(interrupt.notified());
+        let Ok(mut guard) = slot.try_lock() else { return "busy" };
+        if let Some(server) = guard.as_mut() {
+            if server.is_alive().await {
+                return "reused";
+            }
+        }
+        // Keep the new child outside the shared slot until the RPC finishes.
+        // Cancellation drops the partially read child, never the active turn.
+        guard.take();
+        let startup = std::pin::pin!(timeout(Duration::from_secs(8), async {
+            let mut server = start.await?;
+            if server.account_type().await?.as_deref() != Some("chatgpt") {
+                return Err("unavailable".to_string());
+            }
+            Ok(server)
+        }));
+        match select(interrupted, startup).await {
+            Either::Left(_) => "interrupted",
+            Either::Right((Ok(Ok(server)), _)) => {
+                *guard = Some(server);
+                "ready"
+            }
+            Either::Right((Ok(Err(_)), _)) => "unavailable",
+            Either::Right((Err(_), _)) => "timeout",
+        }
+    }
+
     /// Exercise the same account, model, protocol and output parser as dictation.
     /// Only fixed samples are accepted. No transcript or prompt comes from the UI.
     pub async fn test_polishing(
@@ -1253,6 +1300,10 @@ impl LlmProvider for CodexProvider {
             }
             Err(_) => {
                 trace.outcome = "timeout";
+                drop(lease);
+                // Replace a poisoned transport once without resending the edit.
+                #[cfg(not(test))]
+                Self::prepare_for_dictation("timeout");
                 Ok(Self::fallback(
                     text,
                     trace
@@ -1307,6 +1358,43 @@ mod tests {
             .unwrap();
         assert_eq!(ready["method"], "mock/ready");
         server
+    }
+
+    #[test]
+    fn warmup_reuses_a_healthy_child_and_skips_a_busy_slot() {
+        runtime().block_on(async {
+            let interrupt = Notify::new();
+            let slot = Mutex::new(None);
+            let reuse = || async { panic!("unexpected second bootstrap") };
+            let guard = slot.lock().await;
+            assert_eq!(CodexProvider::prepare_idle(&slot, &interrupt, reuse()).await, "busy");
+            drop(guard);
+            let start = async { Ok(mock_server("normal").await) };
+            assert_eq!(CodexProvider::prepare_idle(&slot, &interrupt, start).await, "ready");
+            assert_eq!(CodexProvider::prepare_idle(&slot, &interrupt, reuse()).await, "reused");
+            let mut guard = slot.lock().await;
+            // account/read is the only RPC sent during warmup.
+            assert_eq!(guard.as_mut().unwrap().next_id, 2);
+        });
+    }
+
+    #[test]
+    fn warmup_never_pools_incomplete_or_wrong_account_sessions() {
+        runtime().block_on(async {
+            let interrupt = Notify::new();
+            let slot = Mutex::new(None);
+            let api_key = async { Ok(mock_server("api_key").await) };
+            assert_eq!(CodexProvider::prepare_idle(&slot, &interrupt, api_key).await, "unavailable");
+            assert!(slot.try_lock().unwrap().is_none());
+            let slow = async {
+                interrupt.notify_waiters();
+                std::future::pending().await
+            };
+            let result = timeout(Duration::from_secs(1),
+                CodexProvider::prepare_idle(&slot, &interrupt, slow)).await.unwrap();
+            assert_eq!(result, "interrupted");
+            assert!(slot.try_lock().unwrap().is_none());
+        });
     }
 
     fn emit_mock(message: Value) {

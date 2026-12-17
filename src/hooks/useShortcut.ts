@@ -8,7 +8,7 @@ const log = createLogger('Shortcut');
 
 
 interface UseShortcutOptions {
-  onShortcutTriggered?: (sceneId: string, skipLlm: boolean) => void;
+  onShortcutTriggered?: (sceneId: string, skipLlm: boolean, keyDownAt: number) => void;
   /** 当前是否正在录音（决定快捷键是开始还是结束） */
   isRecording?: boolean;
 }
@@ -216,6 +216,7 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
     sceneId: string;
     shortcut: string;
     timerId: number;
+    keyDownAt: number;
   } | null>(null);
 
   // 平台检测
@@ -257,10 +258,10 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
   }, []);
 
   // 触发快捷键回调
-  const triggerShortcut = useCallback((sceneId: string, skipLlm: boolean) => {
+  const triggerShortcut = useCallback((sceneId: string, skipLlm: boolean, keyDownAt: number) => {
     log.debug(`触发快捷键回调: sceneId=${sceneId}, skipLlm=${skipLlm}`);
     if (onShortcutTriggeredRef.current) {
-      onShortcutTriggeredRef.current(sceneId, skipLlm);
+      onShortcutTriggeredRef.current(sceneId, skipLlm, keyDownAt);
     }
   }, []);
 
@@ -296,12 +297,14 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
 
   // 清空按键状态（焦点丢失时调用）
   const clearKeyPressedState = useCallback(() => {
+    cancelPendingSingleKey();
     pressedKeysRef.current.clear();
     log.debug('按键状态已清空（焦点丢失或窗口隐藏）');
-  }, []);
+  }, [cancelPendingSingleKey]);
 
   // 处理快捷键匹配
-  const handleShortcutMatch = useCallback((sceneId: string, shortcut: string) => {
+  const handleShortcutMatch = useCallback((sceneId: string, shortcut: string, keyDownAt: number) => {
+    if (isPausedRef.current || shortcutToSceneRef.current.get(shortcut) !== sceneId) return;
     const now = Date.now();
     const pressedKeys = pressedKeysRef.current;
     const expectedKeys = parseShortcutKeys(shortcut);
@@ -327,11 +330,11 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
 
     recentlyTriggeredRef.current.set(sceneId, now);
     // skipLlm is permanently false. No-Polish is represented by its own Scene.
-    triggerShortcut(sceneId, false);
+    triggerShortcut(sceneId, false, keyDownAt);
   }, [triggerShortcut]);
 
   // 检查是否匹配已注册的快捷键，并返回是否匹配
-  const checkShortcutMatchAndBlock = useCallback((): boolean => {
+  const checkShortcutMatchAndBlock = useCallback((keyDownAt: number): boolean => {
     const pressedKeys = pressedKeysRef.current;
     const pressedCount = pressedKeys.size;
 
@@ -361,80 +364,43 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
         // 取消之前的待定触发
         cancelPendingSingleKey();
 
-        // 放入待定队列，等待 100ms
+        // Release resolves a tap immediately. Only a held prefix needs the full chord window.
         log.debug(`[组合键优先] 单键 ${shortcut} 可能是组合键前缀，等待 100ms 确认`);
         const timerId = window.setTimeout(() => {
           if (pendingSingleKeyRef.current?.shortcut === shortcut) {
             log.debug(`[组合键优先] 100ms 超时，确认触发单键: ${shortcut}`);
             pendingSingleKeyRef.current = null;
-            handleShortcutMatch(sceneId, shortcut);
+            handleShortcutMatch(sceneId, shortcut, keyDownAt);
           }
         }, 100);
 
-        pendingSingleKeyRef.current = { sceneId, shortcut, timerId };
+        pendingSingleKeyRef.current = { sceneId, shortcut, timerId, keyDownAt };
         return false; // 待定中，不阻塞
       }
 
       // 不是组合键前缀，或组合键已完整按下，立即触发
-      handleShortcutMatch(sceneId, shortcut);
+      handleShortcutMatch(sceneId, shortcut, keyDownAt);
       return true;
     }
     return false;
   }, [handleShortcutMatch, isPrefixOfOtherShortcut, cancelPendingSingleKey]);
 
-  // 检查是否匹配已注册的快捷键
-  const checkShortcutMatch = useCallback(() => {
-    const pressedKeys = pressedKeysRef.current;
-    const pressedCount = pressedKeys.size;
-
-    // 遍历所有已注册的快捷键
-    for (const [shortcut, sceneId] of shortcutToSceneRef.current.entries()) {
-      const keys = parseShortcutKeys(shortcut);
-
-      // 检查是否所有键都被按下
-      const isAllPressed = keys.every(key => pressedKeys.has(key));
-
-      if (!isAllPressed) {
-        continue; // 不匹配，跳过
+  // DOM and keyhook can report the same release. Consume a pending tap once,
+  // before deleting the key, so exact-match checks still see the pressed set.
+  const releaseKey = useCallback((key: string) => {
+    const pending = pendingSingleKeyRef.current;
+    if (pending && parseShortcutKeys(pending.shortcut)[0] === key) {
+      cancelPendingSingleKey();
+      if (pressedKeysRef.current.has(key)) {
+        handleShortcutMatch(pending.sceneId, pending.shortcut, pending.keyDownAt);
       }
-
-      // 【关键修复】精确匹配：当前按下的键数量必须等于快捷键的键数量
-      // 这样可以区分 RightAlt 和 RightAlt+. 等组合键
-      if (pressedCount !== keys.length) {
-        log.debug(`快捷键 ${shortcut} 不精确匹配: 按下 ${pressedCount} 个键 (${Array.from(pressedKeys).join('+')})，快捷键需要 ${keys.length} 个`);
-        continue;
-      }
-
-      // 精确匹配成功
-      log.debug(`快捷键精确匹配: ${shortcut} -> sceneId=${sceneId}`);
-
-      // 【组合键优先】检查是否是单键且是组合键的前缀
-      if (keys.length === 1 && isPrefixOfOtherShortcut(shortcut)) {
-        // 取消之前的待定触发
-        cancelPendingSingleKey();
-
-        // 放入待定队列，等待 100ms
-        log.debug(`[组合键优先] 单键 ${shortcut} 可能是组合键前缀，等待 100ms 确认`);
-        const timerId = window.setTimeout(() => {
-          if (pendingSingleKeyRef.current?.shortcut === shortcut) {
-            log.debug(`[组合键优先] 100ms 超时，确认触发单键: ${shortcut}`);
-            pendingSingleKeyRef.current = null;
-            handleShortcutMatch(sceneId, shortcut);
-          }
-        }, 100);
-
-        pendingSingleKeyRef.current = { sceneId, shortcut, timerId };
-        return;
-      }
-
-      // 不是组合键前缀，或组合键已完整按下，立即触发
-      handleShortcutMatch(sceneId, shortcut);
-      return;
     }
-  }, [handleShortcutMatch, isPrefixOfOtherShortcut, cancelPendingSingleKey]);
+    pressedKeysRef.current.delete(key);
+  }, [cancelPendingSingleKey, handleShortcutMatch]);
 
   // 处理键盘事件
   const handleKeyEvent = useCallback((payload: KeyEventPayload) => {
+    const received = performance.now();
     // 添加详细日志追踪事件接收
     log.debug(`[handleKeyEvent] 📥 收到键盘事件: keycode=${payload.keycode}, rawCode=${payload.rawCode}, eventType=${payload.eventType}`);
 
@@ -460,6 +426,8 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
       // 【修复】只记录相关键：出现在用户配置的快捷键中的键
       // 这样可以避免记录无关的按键（如 Win+D 中的 Win 和 D），防止系统快捷键干扰
       if (!relevantKeysRef.current.has(keyName)) {
+        // An unrelated chord (such as Alt+Tab) is not a standalone tap.
+        cancelPendingSingleKey();
         log.debug(`[handleKeyEvent] ⏭️ 忽略无关键: ${keyName}`);
         return; // 不是相关键，忽略
       }
@@ -478,13 +446,13 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
       // 只有新按下的键才检查快捷键匹配
       if (!wasPressed) {
         log.debug(`[handleKeyEvent] 🔍 检查快捷键匹配, 当前按下: ${Array.from(pressedKeysRef.current).join('+')}`);
-        checkShortcutMatch();
+        checkShortcutMatchAndBlock(received);
       }
     } else if (eventType === 'up') {
       // 按键释放
-      pressedKeysRef.current.delete(keyName);
+      releaseKey(keyName);
     }
-  }, [checkShortcutMatch, cancelPendingSingleKey]);
+  }, [checkShortcutMatchAndBlock, cancelPendingSingleKey, releaseKey]);
 
   // 初始化 keyhook 监听
   const initializeKeyhook = useCallback(async () => {
@@ -721,6 +689,7 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
     // 当窗口有焦点时，使用 DOM 键盘事件作为补充
     // 因为 rdev 的全局钩子在 WebView2 有焦点时可能不工作
     const handleKeyDown = (e: KeyboardEvent) => {
+      const received = performance.now();
       // 如果暂停，跳过
       if (isPausedRef.current) {
         return;
@@ -761,7 +730,8 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
       // 只有新按下的键才检查快捷键匹配
       if (!wasPressed) {
         log.debug(`[DOM Keydown] 🔍 检查快捷键匹配, 当前按下: ${Array.from(pressedKeysRef.current).join('+')}`);
-        const matched = checkShortcutMatchAndBlock();
+        cancelPendingSingleKey();
+        const matched = checkShortcutMatchAndBlock(received);
         if (matched) {
           // 匹配到快捷键，阻止默认行为（防止输入字符）
           // 注意：修饰键已经在上面根据配置决定是否阻止，这里主要是针对非修饰键
@@ -786,7 +756,7 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
       }
 
       // 更新按键状态
-      pressedKeysRef.current.delete(keyName);
+      releaseKey(keyName);
     };
 
     // 添加事件监听
@@ -814,6 +784,7 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
         clearTimeout(pauseResumeTimerRef.current);
         pauseResumeTimerRef.current = null;
       }
+      cancelPendingSingleKey();
       recentlyTriggeredRef.current.clear();
       // 清理焦点监听
       window.removeEventListener('blur', handleBlur);
@@ -824,7 +795,7 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
         window.removeEventListener('keyup', handleKeyUp);
       }
     };
-  }, [initializeKeyhook, clearKeyPressedState, checkShortcutMatch]);
+  }, [initializeKeyhook, clearKeyPressedState, checkShortcutMatchAndBlock, cancelPendingSingleKey, releaseKey]);
 
   return {
     registerShortcut,
@@ -849,7 +820,7 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
  */
 export function useSceneShortcuts(
   scenes: Scene[],
-  onShortcutTriggered?: (sceneId: string, skipLlm: boolean) => void,
+  onShortcutTriggered?: (sceneId: string, skipLlm: boolean, keyDownAt: number) => void,
   isRecording?: boolean
 ) {
   const {

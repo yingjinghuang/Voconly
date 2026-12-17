@@ -668,7 +668,17 @@ function App() {
 
     import('@tauri-apps/api/event').then(({ listen }) => {
       if (!mounted) return;
-      listen<{ error: string; savedText?: string }>('streaming-error', async (event) => {
+      listen<{ error: string; savedText?: string; recoverable?: boolean }>('streaming-error', async (event) => {
+        if (event.payload.recoverable) {
+          // The worker has retained the audio for Stop → retry. Keep recording.
+          recordAsrApiIssue(event.payload.error);
+          const now = Date.now();
+          if (recorderRef.current?.isRecording && now - lastAsrErrorToastAtRef.current >= 3000) {
+            lastAsrErrorToastAtRef.current = now;
+            showToast({ type: 'info', title: t('transcribe.status.gapHint') });
+          }
+          return;
+        }
         log.error(`Received streaming-error: ${event.payload.error}`);
 
         // 检查是否是内存不足错误
@@ -1160,6 +1170,7 @@ function App() {
 
   // Keep track of workflow running state to prevent duplicate runs
   const isWorkflowRunningRef = useRef(false);
+  const stopRequestedAt = useRef<number | null>(null);
 
   // Complete Talk Free workflow: recording -> transcription -> typing
   const reportTextDelivery = useCallback((result: InputOutcome, text: string) => {
@@ -1212,16 +1223,26 @@ function App() {
     // Time tracking
     const timings: { step: string; duration: number }[] = [];
     const recordTime = (step: string, startTime: number, diagnosticLabel?: string) => {
-      const duration = Date.now() - startTime;
+      const now = performance.now();
+      const duration = Math.round(now - startTime);
       timings.push({ step, duration });
       log.info(`Timing - ${step}: ${duration}ms`);
       void invoke('record_workflow_timing', {
         label: diagnosticLabel ?? step,
         durationMs: duration,
       }).catch((error) => log.warn(`Failed to persist workflow timing: ${error}`));
-      return Date.now();
+      return now;
     };
-    let totalStart = Date.now();
+    // Capture the Stop timestamp before the native worker flushes its ASR queue.
+    const totalStart = stopRequestedAt.current ?? performance.now();
+    stopRequestedAt.current = null;
+    const recordDelivery = (start: number, mode: 'polished' | 'raw' | 'fallback') => {
+      const end = recordTime('自动输入', start, 'final_text_to_insertion_ms');
+      void invoke('record_workflow_timing', {
+        label: `stop_to_${mode}_delivery_ms`, durationMs: Math.round(end - totalStart),
+      }).catch(() => undefined);
+      return end;
+    };
 
     try {
       // Use ref to get current recorder
@@ -1277,13 +1298,14 @@ function App() {
       });
 
       // 后端在录音期间已实时处理转录，直接获取预览文本
-      let stepStart = Date.now();
+      let stepStart = performance.now();
       log.info('[Streaming] Getting preview text from backend');
 
       // 从后端获取预览文本（已在录音期间实时生成）
       const snapshot = await invoke<{ text: string; recovery: RecoveryView | null }>('get_dictation_snapshot');
       recognizedText = snapshot.text;
       if (snapshot.recovery) {
+        recordTime('等待补转', totalStart, 'stop_to_recovery_ms');
         const item = { ...snapshot.recovery, timestamp: Date.now(),
           duration: Math.round(recordingDurationRef.current || currentRecorder?.lastAudioData?.duration || 0) };
         setPendingDictations(items => [...items.filter(previous => previous.id !== item.id), item]);
@@ -1333,7 +1355,6 @@ function App() {
 
       // Step 3: Check if LLM is enabled for this scene and process text
       log.debug(`Checking LLM profile for scene: ${scene.id}`);
-      stepStart = Date.now();
       // llmProfile 已在上面预先获取
       // 使用带进度版本的命令，进度事件会在 FloatPanelApp 中监听
       let llmResult = { processed: false, text: recognizedText };
@@ -1470,23 +1491,25 @@ function App() {
         // without maintaining a second, duplicate local performance object here.
         reloadLlmCacheFromBackend().catch((e) => log.error(`Failed to reload LLM cache: ${e}`));
       } else {
+        if (llmFailed || llmFailedTextTooLong) {
+          recordTime('润色回退', stepStart, 'asr_to_llm_failure_ms');
+        }
         log.debug('LLM not processed, using original text');
       }
 
       // Step 4: Hide pill panel (only if LLM succeeded or was not enabled)
       // 如果 LLM 失败或文本过长，药丸会显示错误状态等待用户确认，这里不隐藏
       if (!llmFailed && !llmFailedTextTooLong) {
-        // 等待进度条动画完成（让用户看到100%后再隐藏，动画时长200ms + 缓冲）
-        await new Promise(resolve => setTimeout(resolve, 100));
+        // The panel completes its own animation while hiding.
         await hideFloatPanelStatus('workflow-complete');
       }
 
       // 如果 LLM 失败或文本过长，先输出原文，药丸保持显示错误状态等待用户确认
       if (llmFailed || llmFailedTextTooLong) {
         // 输出原文（fallback）
-        const deliveryStarted = Date.now();
+        const deliveryStarted = performance.now();
         const result = await typeTextSafe(recognizedText);
-        recordTime('自动输入', deliveryStarted, 'final_text_to_insertion_ms');
+        recordDelivery(deliveryStarted, 'fallback');
 
         // 历史记录保存
         const currentRecorder = recorderRef.current;
@@ -1509,13 +1532,7 @@ function App() {
         return;
       }
 
-      // Small delay to ensure panel is hidden before showing text
-      await new Promise(resolve => setTimeout(resolve, 50));
-
-      // Step 5: Type the text using keyboard simulation
-      // 分段转录模式：从预览窗口获取累积文字
-      stepStart = Date.now();
-
+      // hideFloatPanelStatus already awaits the native hide animation.
       // 从后端获取累积的预览文字
       log.info('[Segment Transcribe] Getting preview text from backend...');
       const previewText = await invoke<string>('get_preview_text');
@@ -1528,7 +1545,7 @@ function App() {
       recognizedText = previewText;
 
       let deliveryResult: InputOutcome;
-      const deliveryStarted = Date.now();
+      const deliveryStarted = performance.now();
       if (llmResult.processed && llmResult.text) {
         // 有 LLM：仅输出 LLM 结果（不输出预览原文）
         log.info(`[Segment Transcribe] Delivering LLM result: ${llmResult.text.length} chars`);
@@ -1539,7 +1556,7 @@ function App() {
         log.info(`[Segment Transcribe] Delivering preview: ${previewText.length} chars`);
         deliveryResult = await typeTextSafe(previewText);
       }
-      recordTime('自动输入', deliveryStarted, 'final_text_to_insertion_ms');
+      stepStart = recordDelivery(deliveryStarted, llmResult.processed ? 'polished' : 'raw');
 
       // 历史记录保存（根据是否有 LLM 处理决定保存内容）
       // 使用录音总时长（从开始到结束的时间），更符合用户直觉
@@ -1582,7 +1599,7 @@ function App() {
       log.debug(`Saved history record id=${newRecord.id}, chars=${newRecord.content.length}`);
 
       // Print timing summary
-      const totalDuration = Date.now() - totalStart;
+      const totalDuration = Math.round(performance.now() - totalStart);
       log.info('===== 性能统计 =====');
       timings.forEach(t => log.info(`  ${t.step}: ${t.duration}ms`));
       log.info(`总耗时: ${totalDuration}ms`);
@@ -1629,7 +1646,8 @@ function App() {
   const isProcessingShortcutRef = useRef(false);
 
   // Handle shortcut triggered - start/stop recording
-  const handleShortcutTriggered = useCallback(async (sceneId: string, skipLlm: boolean) => {
+  const handleShortcutTriggered = useCallback(async (sceneId: string, skipLlm: boolean, keyDownAt: number) => {
+    const matchMs = Math.round(performance.now() - keyDownAt);
     // Prevent duplicate shortcut processing
     if (isProcessingShortcutRef.current) {
       log.warn('[HANDLE_SHORTCUT] Shortcut already processing, ignoring duplicate');
@@ -1682,6 +1700,7 @@ function App() {
 
     // Toggle recording: if not recording, start; if recording, stop
     if (currentRecorder.isRecording) {
+      stopRequestedAt.current = keyDownAt;
       log.info('[HANDLE_SHORTCUT] Stopping recording with optimistic UI...');
       // 1. Immediately show "transcribing" UI (Optimistic UI)
       // 传入基本的 progressInfo 确保进度条能正确初始化，后续 workflow 会更新精确预估
@@ -1733,8 +1752,16 @@ function App() {
         }
       }
 
-            const success = await currentRecorder.start(scene.id);
+      stopRequestedAt.current = null;
+      const success = await currentRecorder.start(scene.id);
       if (success) {
+        // Measure from the key event, including any prefix resolution time.
+        void invoke('record_workflow_timing', {
+          label: 'keydown_to_recording_ready_ms', durationMs: Math.round(performance.now() - keyDownAt),
+        }).catch(() => undefined);
+        void invoke('record_workflow_timing', {
+          label: 'key_match_ms', durationMs: matchMs,
+        }).catch(() => undefined);
         // 3. 注册 ESC 取消快捷键（录音成功后）
         invoke('register_esc_cancel')
           .then(() => log.debug('ESC cancel shortcut registered'))

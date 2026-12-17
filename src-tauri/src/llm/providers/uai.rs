@@ -77,7 +77,18 @@ fn client() -> Result<&'static Client, String> {
 }
 
 async fn send(request: RequestBuilder) -> Result<Value, String> {
-    let response = request.send().await.map_err(network_error)?;
+    let started = Instant::now();
+    let response = request.send().await.map_err(|error| {
+        log::info!(target: "voconly::uai_metrics",
+            "[u:ai] http stage=before_headers elapsed_ms={}", started.elapsed().as_millis());
+        network_error(error)
+    })?;
+    let headers = Instant::now();
+    // The non-streaming endpoint can finish generation before sending
+    // headers. This interval includes transport and server time, not TTFT.
+    log::info!(target: "voconly::uai_metrics",
+        "[u:ai] http status={} to_headers_ms={}",
+        response.status().as_u16(), headers.duration_since(started).as_millis());
     match response.status().as_u16() {
         200..=299 => (),
         401 => return Err("uai_auth".into()),
@@ -88,7 +99,10 @@ async fn send(request: RequestBuilder) -> Result<Value, String> {
         _ => return Err("uai_response".into()),
     }
     // Never log a server response body, a prompt or request headers.
-    let body: Value = response.json().await.map_err(network_error)?;
+    let body = response.json::<Value>().await.map_err(network_error);
+    log::info!(target: "voconly::uai_metrics",
+        "[u:ai] http body_decode_ms={} ok={}", headers.elapsed().as_millis(), body.is_ok());
+    let body = body?;
     if body["success"] == false {
         return Err("uai_response".into());
     }
@@ -202,12 +216,16 @@ impl UaiProvider {
         instruction: &str,
         timeout: u64,
     ) -> Result<LlmResponse, String> {
+        let started = Instant::now();
         let login = uai_vault::load()?;
         let request = client()?
             .post(format!("{UAI_BASE}/chat"))
             .timeout(Duration::from_secs(timeout))
             .json(&request_body(model, instruction, text));
-        parse_chat(&send(login.authorize(request)?).await?)
+        let request = login.authorize(request)?;
+        log::info!(target: "voconly::uai_metrics",
+            "[u:ai] chat prepare_ms={}", started.elapsed().as_millis());
+        parse_chat(&send(request).await?)
     }
 }
 

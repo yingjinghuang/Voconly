@@ -7,6 +7,7 @@ import { getMicrophones, requestMicrophonePermission } from '../../services/audi
 import { invoke } from '../../utils/tauri';
 import { createLogger } from '../../services/log';
 import type { AppConfig, MicrophoneDevice, PreviewHeight } from '../../types';
+import MicrophoneStandby from '../MicrophoneStandby';
 import Select from '../ui/Select';
 
 type OutputScript = 'zh-CN' | 'zh-TW';
@@ -31,18 +32,6 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [diagnosticCopied, setDiagnosticCopied] = useState(false);
-  const [rapid, setRapid] = useState<boolean | null>(null);
-  const [changingRapid, setChangingRapid] = useState(false);
-  const changeRapid = async (enabled: boolean) => {
-    setChangingRapid(true);
-    try {
-      setRapid(await invoke<boolean>('rapid_recording', { enabled }));
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setChangingRapid(false);
-    }
-  };
 
   // Microphone state
   const [microphones, setMicrophones] = useState<MicrophoneDevice[]>([]);
@@ -68,7 +57,6 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
   useEffect(() => {
     loadMicrophones();
     loadLogDir();
-    void invoke<boolean>('rapid_recording').then(setRapid).catch(() => setRapid(null));
   }, []);
 
   const loadMicrophones = async () => {
@@ -390,16 +378,7 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
         </div>
         )}
 
-        {typeof rapid === 'boolean' && (
-          <label className="flex items-center justify-between gap-4 p-4 rounded-xl hover:bg-gray-50 cursor-pointer">
-            <span>
-              <span className="block font-semibold text-sm text-gray-900">{t('settings.system.rapid')}</span>
-              <span className="block text-xs text-gray-600">{t('settings.system.rapidHint')}</span>
-            </span>
-            <input type="checkbox" className="w-5 h-5 shrink-0 accent-gray-800"
-              disabled={changingRapid} checked={rapid} onChange={event => void changeRapid(event.target.checked)} />
-          </label>
-        )}
+        <MicrophoneStandby />
 
         {/* Recording sound cues */}
         <div className={`flex items-center justify-between p-3 rounded-xl border border-gray-100 transition-all duration-200 ${

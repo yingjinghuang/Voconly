@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import MicrophoneStandby from './MicrophoneStandby';
 import { useTranslation } from 'react-i18next';
 import type { Scene, GlobalModelConfig, AsrApiConfig, AsrApiIssue } from '../types';
 import { checkCodex, shortPolishStats, useCodexHealth } from '../services/codexHealth';
@@ -275,6 +276,8 @@ export default function HomePanelV2({
       <header className="pb-1 pt-1">
         <h1 className="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">{t('personalHome.title')}</h1>
       </header>
+
+      <MicrophoneStandby />
 
       {asrApiIssue && (
         <div className="rounded-2xl border border-red-200 bg-red-50 px-5 py-4">

@@ -139,8 +139,14 @@ fn record_workflow_timing(app: AppHandle, label: String, duration_ms: u64) -> Re
         .last_recording_diagnostic
         .lock()
         .map_err(|e| e.to_string())?;
-    if matches!(label.as_str(), "shortcut_to_recording_ready_ms" | "prepare_target_ms") {
+    if matches!(label.as_str(), "shortcut_to_recording_ready_ms" | "prepare_target_ms"
+        | "key_match_ms" | "keydown_to_recording_ready_ms") {
         info!(target: "voconly::mic_metrics", "[Mic] {}={}", label, duration_ms);
+    } else if matches!(label.as_str(),
+        "stop_to_asr_result_ms" | "stop_to_recovery_ms" | "asr_to_llm_result_ms"
+        | "asr_to_llm_failure_ms" | "final_text_to_insertion_ms"
+        | "stop_to_polished_delivery_ms" | "stop_to_raw_delivery_ms" | "stop_to_fallback_delivery_ms") {
+        info!(target: "voconly::mic_metrics", "[Workflow] {}={}", label, duration_ms);
     }
     diagnostic.timings.insert(label, duration_ms);
     Ok(())
@@ -994,26 +1000,8 @@ async fn show_float_panel(app: AppHandle, state: FloatPanelState) -> Result<(), 
 
     info!("[show_float_panel] Event emitted to float-panel window");
 
-    // 【优化】首次显示时预初始化音频捕获（减少首次录音延迟）
-    // 如果 audio_capture 未初始化，异步调用预初始化
-    let app_state = app.state::<AppState>();
-    let needs_preinit = {
-        let capture_guard = app_state.audio_capture.lock().map_err(|e| e.to_string())?;
-        capture_guard.is_none()
-    };
-
-    if needs_preinit {
-        info!("[show_float_panel] 首次显示浮动面板，异步预初始化音频捕获...");
-        let app_for_preinit = app.clone();
-        // 异步执行，不阻塞窗口显示
-        tokio::spawn(async move {
-            if let Err(e) = crate::preinit_audio_capture(app_for_preinit).await {
-                warn!("[show_float_panel] 预初始化音频捕获失败: {}", e);
-            } else {
-                info!("[show_float_panel] 预初始化音频捕获完成");
-            }
-        });
-    }
+    // Startup preloads VAD. Start also handles a missing capture. Never wait
+    // for the capture mutex here while the audio worker is opening or stopping.
 
     // Check if the panel is already shown using our tracked state
     let already_shown = app
@@ -1490,7 +1478,13 @@ async fn is_autostart_enabled() -> Result<bool, String> {
 /// the user's intended editor across that short cue delay instead of letting the
 /// later microphone-start command accidentally lock a newly focused window.
 #[tauri::command]
-fn prepare_recording_target(app: AppHandle) -> Result<bool, String> {
+fn prepare_recording_target(app: AppHandle) -> Result<serde_json::Value, String> {
+    let rapid = app.state::<AppState>().rapid_recording.load(Ordering::Acquire);
+    let captured = capture_recording_target(app)?;
+    Ok(serde_json::json!({ "captured": captured, "rapid": rapid }))
+}
+
+fn capture_recording_target(app: AppHandle) -> Result<bool, String> {
     #[cfg(windows)]
     {
         text_input::windows::cancel_correction_watch();
@@ -1517,34 +1511,72 @@ fn prepare_recording_target(app: AppHandle) -> Result<bool, String> {
     }
 }
 
-// Standby is opt-in for this app session only. Turning it off releases any
-// idle stream immediately without interrupting an active recording.
+// Never open a device on a status read or on startup. A write is serialized
+// with Start/Stop, so disabling standby never closes an active dictation.
 #[tauri::command]
-async fn rapid_recording(app: AppHandle, enabled: Option<bool>) -> Result<bool, String> {
-    let state = app.state::<AppState>();
-    if let Some(value) = enabled {
-        state.rapid_recording.store(value, Ordering::Release);
-        if !value {
-            let mut slot = state.audio_capture.lock().map_err(|e| e.to_string())?;
-            if !*state.is_recording.lock().map_err(|e| e.to_string())? {
+async fn rapid_recording(app: AppHandle, enabled: Option<bool>) -> Result<&'static str, String> {
+    if enabled.is_none() {
+        let state = app.state::<AppState>();
+        if !state.rapid_recording.load(Ordering::Acquire) {
+            return Ok("off");
+        }
+        let Ok(slot) = state.audio_capture.try_lock() else { return Ok("busy") };
+        return Ok(if *state.is_recording.lock().map_err(|e| e.to_string())? {
+            "recording"
+        } else if slot.as_ref().is_some_and(AudioCapture::is_open) {
+            "ready"
+        } else {
+            "released"
+        });
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let start = Instant::now();
+        let enable = enabled == Some(true);
+        if enable {
+            preinit_audio_capture_internal(app.clone())?;
+        }
+        let state = app.state::<AppState>();
+        let mut slot = state.audio_capture.lock().map_err(|e| e.to_string())?;
+        let recording = *state.is_recording.lock().map_err(|e| e.to_string())?;
+        if !enable {
+            state.rapid_recording.store(false, Ordering::Release);
+            if !recording {
                 if let Some(capture) = slot.as_mut() {
                     capture.close().map_err(|e| e.to_string())?;
                 }
             }
+            info!(target: "voconly::mic_metrics", "[Mic] standby=off recording={}", recording);
+            return Ok("off");
         }
-    }
-    Ok(state.rapid_recording.load(Ordering::Acquire))
+        if !recording {
+            let capture = slot.as_mut().ok_or_else(|| "No microphone worker".to_string())?;
+            if let Err(e) = capture.open() {
+                state.rapid_recording.store(false, Ordering::Release);
+                let _ = capture.close();
+                warn!(target: "voconly::mic_metrics", "[Mic] standby=failed elapsed_ms={}", start.elapsed().as_millis());
+                return Err(e.to_string());
+            }
+        }
+        state.rapid_recording.store(true, Ordering::Release);
+        info!(target: "voconly::mic_metrics", "[Mic] standby=on recording={} prepare_ms={} standby_seconds={}",
+            recording, start.elapsed().as_millis(), AudioCapture::IDLE_LIMIT_SECONDS);
+        Ok(if recording { "recording" } else { "ready" })
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn start_vad_recording(app: AppHandle, scene_id: String, start_cue: Option<bool>) -> Result<(), String> {
     let started = Instant::now();
-    tauri::async_runtime::spawn_blocking(move || {
+    let warm_codex = tauri::async_runtime::spawn_blocking(move || {
         start_capture(app, scene_id, started, start_cue.unwrap_or(false))
-    }).await.map_err(|e| e.to_string())?
+    }).await.map_err(|e| e.to_string())??;
+    if warm_codex {
+        crate::llm::CodexProvider::prepare_for_dictation("recording");
+    }
+    Ok(())
 }
 
-fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cue: bool) -> Result<(), String> {
+fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cue: bool) -> Result<bool, String> {
 
     #[cfg(windows)]
     {
@@ -1573,13 +1605,19 @@ fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cu
     info!("[TIMING] [Main] 获取 VAD 模型路径后 - elapsed: {}ms", start_time.elapsed().as_millis());
     info!("VAD model path: {:?}", vad_model_path);
 
-    // 从配置读取分段转录开关
-    let streaming_enabled = load_config()
-        .map(|r| r.config.segment_transcribe)
-        .unwrap_or(true);
-    info!("Segment transcription enabled: {}", streaming_enabled);
-
-    // Get AppState for audio_capture
+    // Use the same live configuration as recognition and polishing. Avoid
+    // opening/parsing the entire settings file on every shortcut press.
+    let services = app.state::<AppServices>();
+    let (streaming_enabled, warm_codex) = {
+        let config = services.config.lock().map_err(|e| e.to_string())?;
+        let llm = &config.global_model_config.llm;
+        let polish = llm.enabled != Some(false) && llm.provider_id == "codex"
+            && !llm.model.trim().is_empty() && config.scenes.iter().any(|scene| {
+                scene.id == scene_id && (scene.prompt_type != "noPolish"
+                    || scene.custom_prompt.as_deref().is_some_and(|p| !p.trim().is_empty()))
+            });
+        (config.segment_transcribe, polish)
+    };
     let state = app.state::<AppState>();
 
     // Get or create audio capture
@@ -1703,7 +1741,7 @@ fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cu
         start_time.elapsed().as_millis(),
         streaming_enabled
     );
-    Ok(())
+    Ok(warm_codex)
 }
 
 /// Set streaming transcription mode
@@ -1793,17 +1831,23 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
         let capture = capture_guard.as_mut().ok_or("No active recording")?;
 
         info!("[Capture] Calling capture.stop()...");
+        let stop_start = Instant::now();
         let samples_result = capture
             .stop()
             .map_err(|e| format!("Failed to stop recording: {}", e));
 
+        let wait_ms = stop_start.elapsed().as_millis() as u64;
+        info!(target: "voconly::mic_metrics", "[Workflow] stop_worker_ms={} ok={}", wait_ms, samples_result.is_ok());
+        if let Ok(mut status) = state.last_recording_diagnostic.lock() {
+            status.timings.insert("stop_worker_ms".into(), wait_ms);
+        }
         // Even when stop fails, make a best-effort attempt to cancel/close the worker.
         if samples_result.is_err() {
             let _ = capture.cancel();
         }
         let standby = samples_result.is_ok() && state.rapid_recording.load(Ordering::Acquire);
         let close_result = if standby {
-            info!(target: "voconly::mic_metrics", "[Mic] standby_seconds=60");
+            info!(target: "voconly::mic_metrics", "[Mic] standby_seconds={}", AudioCapture::IDLE_LIMIT_SECONDS);
             Ok(())
         } else {
             capture.close().map_err(|e| format!("Failed to close microphone: {}", e))

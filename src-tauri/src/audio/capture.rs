@@ -28,6 +28,10 @@ use std::path::PathBuf;
 /// multi-second gap means the Windows audio stream is no longer usable.
 const MAX_RECV_TIMEOUT_MS: u64 = 2000;
 
+// The worker starts disarmed. Normal Stop sends Shutdown immediately.
+// Only explicit session standby keeps an idle worker alive for this long.
+const STANDBY_SECONDS: u64 = 15 * 60;
+
 /// Maximum time to wait for the worker to acknowledge a recording start.
 /// Sending a command into the channel is not sufficient: the worker may have
 /// died between open() and start(). Requiring an acknowledgement prevents a
@@ -331,6 +335,8 @@ pub struct AudioCapture {
 }
 
 impl AudioCapture {
+    pub(crate) const IDLE_LIMIT_SECONDS: u64 = STANDBY_SECONDS;
+
     /// Create a new audio capture instance
     ///
     /// # Arguments
@@ -861,6 +867,7 @@ fn run_consumer(
     struct CloudStreamingErrorEvent {
         error: String,
         saved_text: String,
+        recoverable: bool,
     }
 
     fn emit_cloud_streaming_error(app_handle: &AppHandle, error_message: &str, recoverable: bool) {
@@ -868,15 +875,11 @@ fn run_consumer(
         let event = CloudStreamingErrorEvent {
             error: error_message.to_string(),
             saved_text: String::new(),
+            recoverable,
         };
-        // A recoverable gap doesn't end the current recording. The floating
-        // panel treats streaming-error as terminal, so notify only the main
-        // window and let it present the missing segments after Stop.
-        let result = if recoverable {
-            app_handle.emit_to("main", "streaming-error", event)
-        } else {
-            app_handle.emit("streaming-error", event)
-        };
+        // Window targeting does not isolate global listeners. Both windows
+        // must distinguish a retained segment from a terminal stream error.
+        let result = app_handle.emit("streaming-error", event);
         if let Err(e) = result {
             log::error!("[CloudASR] Failed to emit streaming-error event: {}", e);
         }
@@ -1031,7 +1034,7 @@ fn run_consumer(
         // commands, not audio, so Start and Shutdown can wake us immediately.
         let mut idle_cmd = None;
         let raw = if !recording {
-            let remaining = Duration::from_secs(60).saturating_sub(idle_since.elapsed());
+            let remaining = Duration::from_secs(STANDBY_SECONDS).saturating_sub(idle_since.elapsed());
             if remaining.is_zero() {
                 return;
             }
