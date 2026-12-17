@@ -575,6 +575,34 @@
     "error": "Could not complete the action. Please try again.",
     "pending": "{{pending}} pending"
   },
+  "uai": {
+    "university": "University of Vienna",
+    "help": "Enter the API credentials issued by the university. Windows Credential Manager stores them locally when you save.",
+    "reuse": "Leave both fields empty to use the saved credentials on this PC. To replace them, enter both values.",
+    "connect": "Connect and load models",
+    "connecting": "Connecting…",
+    "refresh": "Refresh models",
+    "model": "Polishing model",
+    "choose": "Choose a model",
+    "save": "Save and use",
+    "scope": "Connecting only loads the model list. When enabled, live edits and AI file processing send text, instructions and any enabled dictionary to u:ai. Speech recognition stays unchanged.",
+    "errors": {
+      "uai_credentials": "Check both values for spaces or line breaks.",
+      "uai_missing": "No saved credentials found. Enter both values again.",
+      "uai_auth": "Invalid or expired credentials. Check the Client ID and Client Secret.",
+      "uai_permission": "Check your university API permissions.",
+      "uai_models": "No models available. Check account permissions.",
+      "uai_vault": "Unable to access Windows Credential Manager.",
+      "uai_network": "Could not reach u:ai. Check your connection.",
+      "uai_timeout": "The u:ai request timed out. Try again later.",
+      "uai_response": "Unexpected response from u:ai. Try again later.",
+      "uai_server": "The u:ai service is temporarily unavailable.",
+      "uai_limit": "The u:ai rate or credit limit has been reached.",
+      "uai_incomplete": "The u:ai reply was empty or incomplete.",
+      "uai_request": "Check the selected model and text length.",
+      "uai_save": "Could not save your settings. Try again."
+    }
+  },
   "codexBench": {
     "title": "Compare models and context",
     "hint": "Choose up to 3 models. Each run uses the same fixed sample and counts toward your Codex allowance. Your selected model stays the same.",

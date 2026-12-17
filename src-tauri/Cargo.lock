@@ -7307,7 +7307,7 @@ dependencies = [
 
 [[package]]
 name = "voconly-tauri"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "arboard",
@@ -7357,6 +7357,7 @@ dependencies = [
  "tokio",
  "transcribe-cpp",
  "windows 0.58.0",
+ "windows-sys 0.61.2",
  "winreg 0.52.0",
  "zip 2.4.2",
 ]

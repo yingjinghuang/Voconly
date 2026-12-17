@@ -1402,7 +1402,9 @@ function App() {
             llmResult = { processed: true, text: response.text };
           } else {
             // 检查是否是"文本过长"的特殊错误
-            const errorMsg = response.error || '';
+            const errorMsg = response.error?.startsWith('uai_')
+              ? t(`uai.errors.${response.error}`, { defaultValue: t('uai.errors.uai_response') })
+              : response.error || '';
 
             if (errorMsg.startsWith('CONTEXT_TOO_LONG:')) {
               // 提取信息（用于日志）

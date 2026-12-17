@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AppConfig, LlmProviderInstance, ProviderWithConfig } from '../../types';
-import { getProviderList, saveProviderConfig } from '../../services/llm';
+import { getProviderList, saveProviderConfig, type UaiCredentials } from '../../services/llm';
 import { createLogger } from '../../services/log';
 import ProviderConfigModal from '../ProviderConfigModal';
 
@@ -49,9 +49,9 @@ export default function SettingsLlm({ config: _config, onSave: _onSave }: Settin
   };
 
   // Handle save provider config
-  const handleSaveProvider = async (providerId: string, instance: LlmProviderInstance) => {
+  const handleSaveProvider = async (providerId: string, instance: LlmProviderInstance, credentials?: UaiCredentials) => {
     try {
-      await saveProviderConfig(providerId, instance);
+      await saveProviderConfig(providerId, instance, credentials);
       // Refresh provider list
       await loadProviders();
       setShowModal(false);

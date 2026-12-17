@@ -254,6 +254,16 @@ export async function getProviderList(): Promise<ProviderWithConfig[]> {
   return invoke<ProviderWithConfig[]>('get_provider_list');
 }
 
+// Only used for native IPC. Credentials never become part of AppConfig.
+export interface UaiCredentials {
+  clientId: string;
+  clientSecret: string;
+}
+
+export function listUaiModels(credentials?: UaiCredentials) {
+  return invoke<string[]>('uai_list_models', { credentials });
+}
+
 /**
  * 保存 Provider 配置
  * @param providerId Provider ID
@@ -262,9 +272,12 @@ export async function getProviderList(): Promise<ProviderWithConfig[]> {
  */
 export async function saveProviderConfig(
   providerId: string,
-  instance: LlmProviderInstance
+  instance: LlmProviderInstance,
+  uaiCredentials?: UaiCredentials,
 ): Promise<LlmProviderInstance> {
-  return invoke<LlmProviderInstance>('save_provider_config', { providerId, instance });
+  return invoke<LlmProviderInstance>('save_provider_config', {
+    providerId, instance, ...(providerId === 'uai' && uaiCredentials && { uaiCredentials }),
+  });
 }
 
 /**

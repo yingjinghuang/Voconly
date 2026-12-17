@@ -66,12 +66,12 @@ pub fn level_filter_from_u8(level: u8) -> log::LevelFilter {
         .unwrap_or(log::LevelFilter::Warn)
 }
 
-// Preserve short, payload-free Codex timing records at the application's
+// Preserve short, payload-free provider timing records at the application's
 // default Warn setting without enabling unrelated verbose logs.
 pub fn file_enabled(metadata: &log::Metadata<'_>, level: log::LevelFilter) -> bool {
     metadata.level() <= level
         || (level == log::LevelFilter::Warn
-            && metadata.target() == "voconly::codex_metrics"
+            && matches!(metadata.target(), "voconly::codex_metrics" | "voconly::uai_metrics")
             && metadata.level() == log::Level::Info)
 }
 

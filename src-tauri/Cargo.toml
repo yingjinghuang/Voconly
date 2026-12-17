@@ -1,6 +1,6 @@
 [package]
 name = "voconly-tauri"
-version = "0.6.5"
+version = "0.6.6"
 description = "Voconly Personal - cloud-first Windows voice input"
 authors = ["Voconly"]
 edition = "2021"
@@ -63,6 +63,7 @@ local-asr = ["dep:transcribe-cpp", "dep:hf-hub", "dep:zip", "dep:sysinfo"]
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 # 启用 Vulkan GPU 加速 (跨平台，支持 NVIDIA/AMD/Intel GPU)
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_SystemInformation", "Win32_System_DataExchange", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 raw-window-handle = "0.6"

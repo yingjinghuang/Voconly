@@ -3,6 +3,10 @@
 
 mod codex;
 mod openai_compatible;
+mod uai;
+mod uai_vault;
+pub use uai::{UaiCredentials, UaiProvider, UAI_BASE};
+pub use uai_vault::update as update_uai_login;
 pub mod policy;
 
 pub use codex::{start_chatgpt_login, CodexProvider};

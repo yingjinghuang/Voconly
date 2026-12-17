@@ -2468,6 +2468,7 @@ fn main() {
             commands::llm::check_provider_connection,
             commands::llm::codex_start_chatgpt_login,
             commands::llm::codex_test_polishing,
+            commands::llm::uai_list_models,
             // Provider model cache commands
             commands::llm::get_cached_provider_models,
             commands::llm::refresh_provider_models,

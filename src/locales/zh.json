@@ -574,6 +574,34 @@
     "error": "操作失败，请重试。",
     "pending": "待处理 {{pending}} 条"
   },
+  "uai": {
+    "university": "维也纳大学",
+    "help": "填写学校发放的 API 凭证。保存后，凭证由本机的 Windows 凭据管理器保管。",
+    "reuse": "两项留空即可使用本机已保存的凭证。更换凭证时请重新填写两项。",
+    "connect": "连接并获取模型",
+    "connecting": "正在连接…",
+    "refresh": "刷新模型列表",
+    "model": "润色模型",
+    "choose": "请选择模型",
+    "save": "保存并使用",
+    "scope": "连接时只获取模型列表。启用后，实时润色和文件 AI 处理会将待处理文字、指令及已启用的词典发送给 u:ai。语音识别服务保持不变。",
+    "errors": {
+      "uai_credentials": "请检查两项凭证中是否含空格或换行。",
+      "uai_missing": "未找到已保存的凭证，请重新填写两项凭证。",
+      "uai_auth": "凭证无效或已过期，请检查 Client ID 和 Client Secret。",
+      "uai_permission": "此账号没有相应的 API 权限，请检查学校的授权。",
+      "uai_models": "没有可用模型，请检查账号权限。",
+      "uai_vault": "无法访问 Windows 凭据管理器，请检查系统设置。",
+      "uai_network": "无法连接 u:ai，请检查网络。",
+      "uai_timeout": "u:ai 请求超时，请稍后重试。",
+      "uai_response": "u:ai 未返回有效结果，请稍后重试。",
+      "uai_server": "u:ai 服务暂时不可用，请稍后重试。",
+      "uai_limit": "u:ai 请求过于频繁或额度已用完。",
+      "uai_incomplete": "u:ai 返回的文字为空或不完整。",
+      "uai_request": "u:ai 无法处理请求，请检查模型和文本长度。",
+      "uai_save": "保存失败，请重试。"
+    }
+  },
   "codexBench": {
     "title": "对比模型和上下文",
     "hint": "选择最多 3 个模型，用同一段固定样例依次测试。每次请求都会使用 Codex 额度，结果只用于比较，不会切换模型。",

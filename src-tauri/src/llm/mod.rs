@@ -16,6 +16,7 @@ pub use progress::LlmProgressEvent;
 pub use provider::{LlmProvider, LlmResponse};
 pub use provider_models_cache::ProviderModelsCache;
 pub use providers::{start_chatgpt_login, CodexProvider, OpenAiCompatibleProvider};
+pub use providers::{update_uai_login, UaiCredentials, UaiProvider, UAI_BASE};
 pub use utils::{empty_to_none, migrate_prompt};
 
 use std::sync::Arc;
@@ -72,6 +73,8 @@ impl LlmService {
     ) -> Result<Self, String> {
         let provider: Arc<dyn LlmProvider> = if meta.id == "codex" {
             Arc::new(CodexProvider::new())
+        } else if meta.id == "uai" {
+            Arc::new(UaiProvider)
         } else {
             Arc::new(OpenAiCompatibleProvider::new(meta, instance))
         };

@@ -12,16 +12,23 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { createLogger } from '../services/log';
 import Select from './ui/Select';
 import CodexComparison from './CodexComparison';
+import UaiConfigModal from './UaiConfigModal';
+import type { UaiCredentials } from '../services/llm';
 
 const log = createLogger('ProviderConfigModal');
 
-interface ProviderConfigModalProps {
+export interface ProviderConfigModalProps {
   provider: ProviderWithConfig;
   onClose: () => void;
-  onSave: (providerId: string, instance: LlmProviderInstance) => Promise<void>;
+  onSave: (providerId: string, instance: LlmProviderInstance, credentials?: UaiCredentials) => Promise<void>;
 }
 
-export default function ProviderConfigModal({
+export default function ProviderConfigModal(props: ProviderConfigModalProps) {
+  if (props.provider.meta.id === 'uai') return <UaiConfigModal {...props} />;
+  return <StandardProviderConfigModal {...props} />;
+}
+
+function StandardProviderConfigModal({
   provider,
   onClose,
   onSave,

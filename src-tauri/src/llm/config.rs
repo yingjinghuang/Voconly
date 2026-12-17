@@ -93,6 +93,18 @@ pub fn get_provider_meta_list() -> Vec<ProviderMeta> {
             popular: true,
             description: "Use Codex with your ChatGPT account through a local background runtime".to_string(),
         },
+        #[cfg(windows)]
+        ProviderMeta {
+            id: "uai".to_string(),
+            label: "u:ai".to_string(),
+            icon: "🎓".to_string(),
+            base_url: super::providers::UAI_BASE.to_string(),
+            allow_base_url_edit: false,
+            requires_api_key: false,
+            auth_type: AuthType::None, // University headers are set by UaiProvider.
+            popular: true,
+            description: "University of Vienna".to_string(),
+        },
         ProviderMeta {
             id: "openai".to_string(),
             label: "OpenAI".to_string(),

@@ -168,7 +168,7 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
     const provider = providers.find(p => p.meta.id === providerId);
 
     // A saved Codex account and model list alone cannot verify a working turn.
-    if (providerId === 'codex' || !provider?.instance?.enabled) {
+    if (providerId === 'codex' || providerId === 'uai' || !provider?.instance?.enabled) {
       handleProviderConfigure(providerId);
       return;
     }
@@ -259,10 +259,10 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
             setShowProviderModal(false);
             setSelectedProvider(null);
           }}
-          onSave={async (providerId, instance) => {
+          onSave={async (providerId, instance, credentials) => {
             const checkedMs = providerId === 'codex' && instance.defaultModel
               ? useCodexHealth.getState().results.get(instance.defaultModel)?.elapsedMs : undefined;
-            await saveProviderConfig(providerId, instance);
+            await saveProviderConfig(providerId, instance, credentials);
             const list = await getProviderList();
             setProviders(list);
             setShowProviderModal(false);
@@ -280,7 +280,8 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
                 },
               },
             };
-            await saveConfig(newConfig);
+            // u:ai saves the model and switches provider in one native write.
+            if (providerId !== 'uai') await saveConfig(newConfig);
             setGlobalModelConfig(newConfig.globalModelConfig);
             // Notify parent component
             onConfigChange?.(newConfig);

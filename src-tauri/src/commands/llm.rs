@@ -7,7 +7,7 @@ use crate::config::AppServices;
 use crate::llm::{
     empty_to_none, get_provider_meta_list, migrate_prompt, LlmConfig, LlmProfile, LlmProgressEvent,
     LlmProviderInstance, LlmResponse, LlmService, ProviderMeta, ProviderModelsCache,
-    UserPromptPresets,
+    UaiCredentials, UaiProvider, UserPromptPresets,
 };
 use log::{debug, info};
 use serde::{Deserialize, Serialize};
@@ -474,7 +474,15 @@ async fn process_text_with_shared_config(
             base_url: provider_instance.base_url.clone(),
             api_key: provider_instance.api_key.clone(),
             model: llm_config.model.clone(),
-            timeout_secs: 3600, // 60分钟，大文本处理需要足够时间
+            timeout_secs: if provider_meta.id == "uai" {
+                if scene_id.is_some() {
+                    crate::llm::CodexProvider::live_timeout_secs(&prompt_type, custom_prompt.as_deref(), &text)
+                } else {
+                    120 // Explicit file processing, not a live dictation.
+                }
+            } else {
+                3600
+            },
         },
         system_prompt: user_prompt.clone(),
         max_tokens: llm_config.max_tokens,
@@ -683,10 +691,10 @@ pub async fn llm_process_text_for_scene_with_progress(
         user_prompt.chars().count()
     );
 
-    // Leave the outer command guard unchanged. Codex enforces the shorter
-    // live deadline itself so that it can return the raw text and precise stage.
+    // Keep the existing outer guard. Both providers enforce the live
+    // deadline internally and return the original transcript on failure.
     let timeout_secs = 3600_u64;
-    let provider_timeout_secs = if provider_meta.id == "codex" {
+    let provider_timeout_secs = if matches!(provider_meta.id.as_str(), "codex" | "uai") {
         crate::llm::CodexProvider::live_timeout_secs(&prompt_type, custom_prompt.as_deref(), &text)
     } else {
         timeout_secs
@@ -953,13 +961,49 @@ pub fn get_provider_list(
     Ok(result)
 }
 
+/// Discovery never persists credentials and never submits a transcript.
+#[tauri::command]
+pub async fn uai_list_models(credentials: Option<UaiCredentials>) -> Result<Vec<String>, String> {
+    UaiProvider::discover(credentials).await
+}
+
 /// 保存 Provider 配置
 #[tauri::command]
 pub fn save_provider_config(
     services: State<'_, AppServices>,
     provider_id: String,
     instance: LlmProviderInstance,
+    uai_credentials: Option<UaiCredentials>,
 ) -> Result<LlmProviderInstance, String> {
+    if provider_id == "uai" {
+        let model = instance.default_model.filter(|s| !s.trim().is_empty()).ok_or("uai_models")?;
+        // Never serialize the submitted pair, even temporarily. Only public
+        // metadata is returned to the frontend or written to the config.
+        let public = LlmProviderInstance {
+            meta_id: provider_id.clone(),
+            base_url: crate::llm::UAI_BASE.to_string(),
+            default_model: Some(model),
+            max_tokens: None,
+            ..Default::default()
+        };
+        let mut current = services.config.lock().map_err(|_| "uai_save")?;
+        let mut next = current.clone();
+        next.global_model_config.llm.provider_id = provider_id.clone();
+        next.global_model_config.llm.model = public.default_model.clone().unwrap_or_default();
+        next.global_model_config.llm.enabled = Some(true);
+        next.llm_providers.insert(provider_id, public.clone());
+        let path = crate::config::get_config_path().map_err(|_| "uai_save")?;
+        let json = serde_json::to_string_pretty(&next).map_err(|_| "uai_save")?;
+        let save = || std::fs::write(path, json).map_err(|_| "uai_save".to_string());
+        if let Some(pair) = uai_credentials {
+            crate::llm::update_uai_login(Some(&pair), save)?;
+        } else {
+            if !current.llm_providers.contains_key("uai") { return Err("uai_missing".into()); }
+            save()?;
+        }
+        *current = next;
+        return Ok(public);
+    }
     info!("[LLM] Saving provider config: {}", provider_id);
     info!(
         "[LLM] Instance: enabled={}, base_url={}",
@@ -990,6 +1034,22 @@ pub fn delete_provider_config(
     info!("[LLM] Deleting provider config: {}", provider_id);
 
     let mut config = services.config.lock().unwrap();
+    if provider_id == "uai" {
+        let mut next = config.clone();
+        next.llm_providers.remove(&provider_id);
+        if next.global_model_config.llm.provider_id == provider_id {
+            next.global_model_config.llm.enabled = Some(false);
+            next.global_model_config.llm.provider_id.clear();
+            next.global_model_config.llm.model.clear();
+        }
+        let path = crate::config::get_config_path()?;
+        let json = serde_json::to_string_pretty(&next).map_err(|_| "uai_save")?;
+        crate::llm::update_uai_login(None, || {
+            std::fs::write(path, json).map_err(|_| "uai_save".to_string())
+        })?;
+        *config = next;
+        return Ok(());
+    }
     config.llm_providers.remove(&provider_id);
 
     // 保存到文件
