@@ -8,9 +8,10 @@ export default function CodexComparison({ models, selected, disabled }: {
   selected: string;
   disabled: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [picked, setPicked] = useState<string[]>([selected]);
-  const [paragraph, setParagraph] = useState(false);
+  const [paragraph, setParagraph] = useState(() => i18n.resolvedLanguage === 'zh');
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [original, setOriginal] = useState(true);
   const [repeat, setRepeat] = useState(false);
   const [runs, setRuns] = useState<ComparisonRun[]>([]);
@@ -25,11 +26,32 @@ export default function CodexComparison({ models, selected, disabled }: {
   const plan = comparisonPlan(choices, original, repeat ? 3 : 1);
   const rows = comparisonPlan(choices, original, 1);
 
+  const copyResults = async () => {
+    // Limit clipboard output to fixed sample metadata and per-request timing
+    // or a categorized error. No transcript, prompt or raw error is included.
+    const lines = [
+      `Voconly Codex · ${paragraph ? 'zh-72' : 'en-short'} · ${runs.length}/${plan.length}`,
+      ...runs.map((r, i) => [
+        i + 1,
+        r.model.replace(/[\r\n\t]/g, ' '),
+        r.standard ? 'standard' : 'compact',
+        r.ms === null ? r.problem : `${r.ms} ms`,
+      ].join(' | ')),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopyState('copied');
+    } catch {
+      setCopyState('failed');
+    }
+  };
+
   const start = async () => {
     if (disabled || controller.current || !plan.length) return;
     const token = new AbortController();
     controller.current = token;
     setRuns([]);
+    setCopyState('idle');
     setRunning(true);
     setStopping(false);
     try {
@@ -109,6 +131,18 @@ export default function CodexComparison({ models, selected, disabled }: {
             </tr>;
           })}</tbody>
         </table>
+      )}
+      {!running && runs.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button type="button" onClick={copyResults}
+            className="rounded-lg border border-gray-300 px-3 py-1.5 font-medium text-gray-900">
+            {t('codexBench.copy')}
+          </button>
+          <span role="status" className="text-gray-600">
+            {copyState === 'copied' && t('textInput.copied')}
+            {copyState === 'failed' && t('codexBench.copyFailed')}
+          </span>
+        </div>
       )}
     </details>
   );

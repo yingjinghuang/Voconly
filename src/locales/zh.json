@@ -584,6 +584,8 @@
     "stop": "本次结束后停止",
     "stopping": "正在停止…",
     "start": "开始对比（{{requests}} 次请求）",
+    "copy": "复制测试结果",
+    "copyFailed": "复制失败，请截取上方表格。",
     "model": "模型",
     "mode": "上下文",
     "passed": "成功",

@@ -585,6 +585,8 @@
     "stop": "Stop after current request",
     "stopping": "Stopping…",
     "start": "Compare ({{requests}} requests)",
+    "copy": "Copy test results",
+    "copyFailed": "Copy failed. Take a screenshot of the table above.",
     "model": "Model",
     "mode": "Context",
     "passed": "Passed",
