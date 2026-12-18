@@ -50,7 +50,13 @@ Major fork-specific improvements:
    - **Codex**: sign in with ChatGPT/Codex and use the Codex app-server integration.
    - **u:ai API** on Windows: connect with University of Vienna credentials and choose a model. Other API providers are available in the expandable list.
 4. Configure a scene shortcut, press once to start dictation, and press again to finish.
-5. Double-press the stop shortcut when you want the raw transcript and want to skip LLM polishing.
+5. Stop with the No Polish scene shortcut for a raw transcript. Press Esc to cancel.
+
+### Windows recording control
+
+Since 0.7.0, the standard Windows installer uses Rust to match shortcuts and control recording, including a stop requested while the microphone opens. Existing shortcut, ASR and polishing settings carry over. To temporarily restore the old controller, quit from the tray and launch Voconly with `VOCONLY_LEGACY_SHORTCUTS=1` in its environment. Remove the variable and restart to switch back.
+
+Run `node tests/record-shortcuts.mjs` to check the retained TypeScript matcher against the synthetic 0.6.11 fixtures. On Windows, run `cargo test --locked --manifest-path src-tauri/Cargo.toml --bin voconly-tauri voice::` to replay the same fixtures in Rust and exercise session transitions. Neither check uses a live keyboard, mic or model.
 
 ## Local ASR vs API ASR
 

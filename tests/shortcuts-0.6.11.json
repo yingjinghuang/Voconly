@@ -1,0 +1,16 @@
+[
+  {"name":"tap","bindings":["RightAlt"],"events":[[0,"RightAlt"],[42,"-RightAlt"]],"hits":[["0",0,0]]},
+  {"name":"auto repeat","bindings":["RightCtrl"],"events":[[0,"RightCtrl"],[230,"RightCtrl"],[270,"-RightCtrl"]],"hits":[["0",0,0]]},
+  {"name":"toggle","bindings":["RightCtrl"],"events":[[0,"RightCtrl"],[42,"-RightCtrl"],[540,"RightCtrl"],[560,"-RightCtrl"]],"hits":[["0",0,0],["0",540,540]]},
+  {"name":"debounce","bindings":["F2"],"events":[[0,"F2"],[20,"-F2"],[50,"F2"],[60,"-F2"],[151,"F2"]],"hits":[["0",0,0],["0",151,151]]},
+  {"name":"tap prefix","bindings":["RightAlt","RightAlt+."],"events":[[0,"RightAlt"],[35,"-RightAlt"]],"hits":[["0",0,35]]},
+  {"name":"hold prefix","bindings":["RightAlt","RightAlt+."],"events":[[0,"RightAlt"],[305,"-RightAlt"]],"hits":[["0",0,100]]},
+  {"name":"chord","bindings":["RightAlt","RightAlt+."],"events":[[0,"RightAlt"],[62,"Period"],[90,"-RightAlt"],[115,"-Period"]],"hits":[["1",62,62]]},
+  {"name":"interrupted prefix","bindings":["RightAlt","RightAlt+."],"events":[[0,"RightAlt"],[28,"Tab"],[46,"-Tab"],[64,"-RightAlt"]],"hits":[]},
+  {"name":"left vs right","bindings":["RightCtrl"],"events":[[0,"LeftCtrl"],[10,"-LeftCtrl"],[550,"RightCtrl"]],"hits":[["0",550,550]]},
+  {"name":"choice at stop","bindings":["RightAlt","RightCtrl"],"events":[[0,"RightAlt"],[32,"-RightAlt"],[1220,"RightCtrl"]],"hits":[["0",0,0],["1",1220,1220]]},
+  {"name":"modifier chord","bindings":["LeftShift+RightAlt"],"events":[[0,"LeftShift"],[60,"RightAlt"],[67,"-RightAlt"],[80,"-LeftShift"]],"hits":[["0",60,60]]},
+  {"name":"number","bindings":["LeftCtrl+2"],"events":[[0,"LeftCtrl"],[32,"Digit2"],[37,"-Digit2"],[43,"-LeftCtrl"]],"hits":[["0",32,32]]},
+  {"name":"letter","bindings":["LeftAlt+g"],"events":[[0,"LeftAlt"],[30,"KeyG"],[45,"-KeyG"],[60,"-LeftAlt"]],"hits":[["0",30,30]]},
+  {"name":"empty","bindings":[],"events":[[0,"RightCtrl"],[60,"-RightCtrl"]],"hits":[]}
+]

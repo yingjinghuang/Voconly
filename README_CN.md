@@ -50,7 +50,11 @@
    - **Codex**：登录 ChatGPT/Codex，使用 Codex app-server。
    - **u:ai API**（Windows）使用维也纳大学的 Client ID 和 Client Secret 连接并选择模型。其他 API 服务在折叠菜单内。
 4. 为场景设置快捷键：按一次开始说话，再按一次结束。
-5. 如果只要原始转写、不需要 LLM 润色，可以双击结束快捷键。
+5. 用「不润色」场景的快捷键结束录音即可直接输入原始转写。按 Esc 取消。
+
+### Windows 录音控制
+
+从 0.7.0 开始，Windows 标准安装包由 Rust 处理快捷键和麦克风启停。等待麦克风启动时按下停止也会生效。语音识别、润色服务和快捷键配置沿用原有设置。若需临时切回旧版控制逻辑，从托盘完全退出，在启动 Voconly 的进程中设置环境变量 `VOCONLY_LEGACY_SHORTCUTS=1`。移除该变量后重新启动即可恢复。
 
 ## 本地 ASR 与 API ASR
 

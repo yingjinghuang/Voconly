@@ -5,6 +5,15 @@ use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 
+// Installed once by the Windows dictation controller. In this mode ordinary
+// key events stay inside the native process and are never logged or emitted.
+type ShortcutFilter = fn(&tauri::AppHandle, &str, bool) -> bool;
+static SHORTCUT_FILTER: std::sync::OnceLock<ShortcutFilter> = std::sync::OnceLock::new();
+
+pub fn install_shortcut_filter(filter: ShortcutFilter) {
+    let _ = SHORTCUT_FILTER.set(filter);
+}
+
 lazy_static! {
     /// 存储 grab 线程句柄，用于等待线程结束
     static ref GRAB_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
@@ -218,7 +227,8 @@ fn should_block_event(
             blocked_keys.insert(keycode.to_string());
             return true;
         }
-        return false;
+        // An OS auto-repeat is part of the original blocked key press.
+        return blocked_keys.contains(keycode);
     }
 
     // Only suppress a release when Voconly suppressed the matching press.
@@ -289,8 +299,15 @@ pub fn start_hook_thread() {
                     let is_press = matches!(event.event_type, EventType::KeyPress(_));
                     let event_type = if is_press { "down" } else { "up" };
 
-                    // 使用 debug 级别避免日志过多影响性能
-                    tracing::debug!("[Keyhook] ⌨️ Key event: {} ({})", keycode, event_type);
+                    if let Some(filter) = SHORTCUT_FILTER.get() {
+                        let app = APP_HANDLE.lock().ok().and_then(|guard| guard.clone());
+                        let block = app.is_some_and(|app| filter(&app, keycode, is_press));
+                        return if remember_blocked_event(keycode, is_press, block) {
+                            None
+                        } else {
+                            Some(event)
+                        };
+                    }
 
                     // For a press, update modifier state before evaluating combo rules.
                     // For a release, decide from the remembered blocked press first so
@@ -391,6 +408,15 @@ pub fn stop_hook_thread() {
 mod tests {
     use super::should_block_event;
     use std::collections::HashSet;
+
+    #[test]
+    fn repeat_stays_blocked_until_key_up() {
+        let mut keys = std::collections::HashSet::new();
+        assert!(should_block_event(&mut keys, "RightCtrl", true, true));
+        assert!(should_block_event(&mut keys, "RightCtrl", true, false));
+        assert!(should_block_event(&mut keys, "RightCtrl", false, false));
+        assert!(!should_block_event(&mut keys, "RightCtrl", true, false));
+    }
 
     #[test]
     fn blocked_press_also_blocks_matching_release() {

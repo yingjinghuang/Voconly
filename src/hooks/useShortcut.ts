@@ -8,6 +8,7 @@ const log = createLogger('Shortcut');
 
 
 interface UseShortcutOptions {
+  active?: boolean;
   onShortcutTriggered?: (sceneId: string, skipLlm: boolean, keyDownAt: number) => void;
   /** 当前是否正在录音（决定快捷键是开始还是结束） */
   isRecording?: boolean;
@@ -180,9 +181,10 @@ function convertDomEventToKeyName(e: KeyboardEvent, isMac: boolean): string | nu
  * 工作原理：
  * 1. 使用 keyhook 插件监听全局键盘事件
  * 2. 前端维护 pressedKeys 状态，检测快捷键组合
- * 3. 支持双击检测：300ms 内按两次跳过 LLM
+ * 3. 结束时的场景决定是否润色
  */
 export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn {
+  const active = options.active !== false;
   const blockRuleQueueRef = useRef<Promise<void>>(Promise.resolve());
   const { onShortcutTriggered, isRecording: externalIsRecording } = options;
   const [registeredShortcuts, setRegisteredShortcuts] = useState<string[]>([]);
@@ -662,6 +664,7 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
 
   // 初始化：设置事件监听和 keyhook
   useEffect(() => {
+    if (!active) return;
     const init = async () => {
       // 检测平台：使用 navigator.userAgent 检测 macOS
       isMacRef.current = /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
@@ -795,7 +798,7 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
         window.removeEventListener('keyup', handleKeyUp);
       }
     };
-  }, [initializeKeyhook, clearKeyPressedState, checkShortcutMatchAndBlock, cancelPendingSingleKey, releaseKey]);
+  }, [active, initializeKeyhook, clearKeyPressedState, checkShortcutMatchAndBlock, cancelPendingSingleKey, releaseKey]);
 
   return {
     registerShortcut,
@@ -821,7 +824,8 @@ export function useShortcut(options: UseShortcutOptions = {}): UseShortcutReturn
 export function useSceneShortcuts(
   scenes: Scene[],
   onShortcutTriggered?: (sceneId: string, skipLlm: boolean, keyDownAt: number) => void,
-  isRecording?: boolean
+  isRecording?: boolean,
+  active = true
 ) {
   const {
     registerShortcut,
@@ -833,7 +837,7 @@ export function useSceneShortcuts(
     checkConflict,
     setPaused,
     clearKeyPressedState,
-  } = useShortcut({ onShortcutTriggered, isRecording });
+  } = useShortcut({ onShortcutTriggered, isRecording, active });
 
   // Register shortcuts for all enabled scenes
   const registerAllScenes = useCallback(async () => {
@@ -866,6 +870,7 @@ export function useSceneShortcuts(
 
   // Unregister all and register again when scenes change
   useEffect(() => {
+    if (!active) return;
     if (scenes.length > 0) {
       // Use IIFE to handle async operation
       (async () => {
@@ -886,7 +891,7 @@ export function useSceneShortcuts(
     };
     // Only re-run when scenes content actually changes, not when functions change
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scenesKey]);
+  }, [scenesKey, active]);
 
   return {
     registerAllScenes,

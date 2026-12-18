@@ -16,6 +16,8 @@ import { useToast } from './components/ui/Toast';
 import { loadConfig, saveConfig, loadConfigWithNotice, parseModelId } from './services/config';
 import { subscribeToDownloadProgress, subscribeToDownloadComplete, subscribeToDownloadError, subscribeToDownloadCancelled, type DownloadProgress } from './services/downloader';
   import { updateTrayMenu } from './services/tray';
+import { useNativeVoice } from './hooks/useNativeVoice';
+import { playRecordingCue, scheduleStartCue } from './services/recordingCues';
 import { useSceneShortcuts } from './hooks/useShortcut';
 import { useRecorder } from './hooks/useRecorder';
 import MemoryErrorDialog from './components/MemoryErrorDialog';
@@ -393,6 +395,7 @@ function App() {
   }, []);
 
   // Keep a ref to the recorder for use in callbacks (avoids closure stale state)
+  const nativeActiveRef = useRef(false);
   const recorderRef = useRef<ReturnType<typeof useRecorder> | null>(null);
   // Avoid stacking duplicate toasts when a broken API config causes several
   // segmented recognition requests to fail in the same recording.
@@ -400,7 +403,7 @@ function App() {
 
   // Keep currentScene in a ref for use in callbacks
   const currentSceneRef = useRef<Scene | null>(null);
-  // 双击跳过 LLM 标记
+  // 跳过 LLM 标记
   const skipLlmRef = useRef<boolean>(false);
 
   // Listen for tray navigation events
@@ -620,7 +623,7 @@ function App() {
           // The worker has retained the audio for Stop → retry. Keep recording.
           recordAsrApiIssue(event.payload.error);
           const now = Date.now();
-          if (recorderRef.current?.isRecording && now - lastAsrErrorToastAtRef.current >= 3000) {
+          if ((nativeActiveRef.current || recorderRef.current?.isRecording) && now - lastAsrErrorToastAtRef.current >= 3000) {
             lastAsrErrorToastAtRef.current = now;
             showToast({ type: 'info', title: t('transcribe.status.gapHint') });
           }
@@ -1081,7 +1084,7 @@ function App() {
       llmModelId?: string;
       hasLlmProfile?: boolean;
       textLen?: number;
-      // 双击跳过 LLM 标记
+      // 跳过 LLM 标记
       skipLlm?: boolean;
       // 分段转录开关
       segmentTranscribe?: boolean;
@@ -1155,7 +1158,7 @@ function App() {
     }
   }, [deliveryRecovery, showToast, t]);
 
-  const runVoiceWorkflow = useCallback(async (scene: Scene, audioData?: { duration: number } | null) => {
+  const runVoiceWorkflow = useCallback(async (scene: Scene, audioData?: { duration: number } | null, nativeSession = false) => {
     // Prevent duplicate workflow runs
     if (isWorkflowRunningRef.current) {
       log.debug('VoiceWorkflow already running, skipping duplicate');
@@ -1216,7 +1219,7 @@ function App() {
       const hasLlmProfile = !!(hasGlobalLlm && llmEnabled && hasPrompt);
       const llmModelId = config?.globalModelConfig?.llm?.model || undefined;
 
-      // 获取 skipLlm 标记（双击跳过 LLM）
+      // 获取 skipLlm 标记（跳过 LLM）
       const skipLlm = skipLlmRef.current;
 
       // 【进度条日志】打印用于预估的音频时长
@@ -1285,9 +1288,9 @@ function App() {
 
       log.debug(`Recognized text length: ${recognizedText.length} chars`);
 
-      // ASR 完成，如果有 LLM 配置且未双击跳过，发送更新事件通知 FloatPanel
+      // ASR 完成，如果有 LLM 配置且未跳过润色，发送更新事件通知 FloatPanel
       // 此时 text_len 已确定，可重新精确预估 LLM 时间
-      // 双击跳过 LLM 时，不发送此更新（保持"识别中（跳过LLM）"显示）
+      // 跳过 LLM 时，不发送此更新（保持"识别中（跳过LLM）"显示）
       let polishingPanel: Promise<void> | undefined;
       if (hasLlmProfile && !skipLlm) {
         const actualTextLen = recognizedText.length;
@@ -1313,7 +1316,7 @@ function App() {
       let llmFailed = false; // 标记 LLM 是否失败（API错误等）
       let llmFailedTextTooLong = false; // 标记 LLM 是否因文本过长而跳过
 
-      // 检查是否双击跳过 LLM（skipLlm 已在上面获取）
+      // 检查是否跳过 LLM（skipLlm 已在上面获取）
       const shouldSkipLlm = skipLlm;
       if (shouldSkipLlm) {
         log.info('Double-tap detected, skipping LLM processing');
@@ -1321,7 +1324,7 @@ function App() {
         skipLlmRef.current = false;
       }
 
-      // 只有配置了 LLM 且未双击跳过才调用处理流程
+      // 只有配置了 LLM 且未跳过润色才调用处理流程
       if (hasLlmProfile && !shouldSkipLlm) {
         try {
           // 获取提示词（前端合并逻辑）
@@ -1414,11 +1417,11 @@ function App() {
           llmResult = { processed: false, text: recognizedText };
         }
       } else {
-        // 不润色场景、没有 LLM 配置或双击跳过时，直接使用 ASR 原文。
+        // 不润色场景、没有 LLM 配置或跳过润色时，直接使用 ASR 原文。
         if (isNoPolishScene) {
           log.info('No-polish scene selected; delivering raw ASR text without invoking LLM');
         } else if (shouldSkipLlm) {
-          log.info('LLM skipped due to double-tap');
+          log.info('LLM bypass requested');
         } else {
           log.info('LLM not configured for this scene, skipping');
         }
@@ -1556,16 +1559,14 @@ function App() {
 
       await hideFloatPanelStatus('workflow-error');
     } finally {
-      // 注销 ESC 取消快捷键（录音流程结束）
-      // 作为兜底，如果 ESC 监听器已注销，后端会跳过
       try {
-        await invoke('unregister_esc_cancel');
-        log.debug('ESC cancel shortcut unregistered after workflow');
-      } catch (err) {
-        log.error(`Failed to unregister ESC cancel after workflow: ${err}`);
+        if (!nativeSession) {
+          await invoke('unregister_esc_cancel').catch(err => log.warn(String(err)));
+        }
+        await closingPanel;
+      } finally {
+        isWorkflowRunningRef.current = false;
       }
-      await closingPanel;
-      isWorkflowRunningRef.current = false;
       log.debug('Workflow completed');
     }
   }, [showFloatPanelStatus, hideFloatPanelStatus, config, reportTextDelivery]);
@@ -1705,8 +1706,60 @@ function App() {
     isProcessingShortcutRef.current = false;
   }, [config?.scenes, config?.models, config?.globalModelConfig, config?.asrApi, downloadStates, showToast, t, showFloatPanelStatus, hideFloatPanelStatus]); // 分段转录始终开启，不依赖配置
 
-  // Register shortcuts for all scenes
-  const { registerShortcutWithResult, setPaused } = useSceneShortcuts(config?.scenes || [], handleShortcutTriggered, recorder.isRecording);
+  const reportVoiceError = (error: unknown) => {
+    log.error('Voice control failed: ' + String(error));
+    showToast({ type: 'error', title: t('toast.recordingFailed'), description: String(error).slice(0, 260) });
+  };
+
+  const native = useNativeVoice(config?.scenes, async notice => {
+    const { phase, sceneId, cueAt, elapsedMs } = notice;
+    const scene = config?.scenes.find(s => s.id === sceneId) ??
+      (currentSceneRef.current?.id === sceneId ? currentSceneRef.current : null);
+    const name = scene ? getSceneDisplayName(scene, t, config?.llmPromptPresets?.customPresets) : '';
+    nativeActiveRef.current = phase === 'starting' || phase === 'stopping';
+    if (phase === 'starting') {
+      currentSceneRef.current = scene;
+      isSegmentTranscribeActiveRef.current = true;
+      streamingTextRef.current = '';
+      recordingDurationRef.current = 0;
+      pendingTranscribeDurationRef.current = 0;
+      skipLlmRef.current = false;
+      stopRequestedAt.current = null;
+      if (cueAt != null) {
+        const age = Date.now() - cueAt;
+        if (age >= 0 && age <= 30) void scheduleStartCue(performance.now() - age);
+      }
+      void showFloatPanelStatus('recording', name, undefined, {
+        segmentTranscribe: config?.segmentTranscribe ?? true,
+      });
+      return;
+    }
+    if (phase === 'stopping') {
+      stopRequestedAt.current = performance.now() - elapsedMs;
+      void showFloatPanelStatus('transcribing', name, undefined, {
+        modelId: 'api:' + (config?.asrApi?.realtime ? 'gpt-live-transcribe' : config?.asrApi?.model || 'gpt-transcribe'),
+        device: 'GPU', audioDuration: 0, isTranscribing: true, skipLlm: scene?.promptType === 'noPolish',
+      });
+      return;
+    }
+    isSegmentTranscribeActiveRef.current = false;
+    currentSceneRef.current = null;
+    if (phase === 'ready' && scene) {
+      stopRequestedAt.current = performance.now() - elapsedMs;
+      if (config?.recordingSoundCues !== false) void playRecordingCue('stop');
+      await runVoiceWorkflow(scene, null, true);
+      return;
+    }
+    streamingTextRef.current = '';
+    stopRequestedAt.current = null;
+    await hideFloatPanelStatus('voice-' + phase);
+    if (phase !== 'cancelled') {
+      if (config?.recordingSoundCues !== false) void playRecordingCue('error');
+      reportVoiceError(notice.error || t('toast.recordingFailed'));
+    }
+  }, reportVoiceError);
+  const legacy = useSceneShortcuts(config?.scenes || [], handleShortcutTriggered, recorder.isRecording, native.mode === 'legacy');
+  const { registerShortcutWithResult, setPaused } = native.mode === 'native' ? native : legacy;
 
   // Check for shortcut conflict with existing scenes
   const checkShortcutConflict = useCallback((shortcut: string, excludeSceneId?: string): string | null => {
@@ -2007,7 +2060,7 @@ function App() {
                 checkConflict={checkShortcutConflict}
                 tryRegisterShortcut={registerShortcutWithResult}
                 setPaused={setPaused}
-                isRecording={recorder.isRecording}
+                isRecording={native.mode === 'native' ? native.isRecording : recorder.isRecording}
               />
             )}
             {activeNav === 'settings' && settingsTab === 'prompt' && config && (

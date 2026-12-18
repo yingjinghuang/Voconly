@@ -55,6 +55,7 @@ mod permissions;
 mod presets;
 mod text_input;
 mod updater;
+mod voice;
 mod utils; // Crash report module for enhanced crash tracking
 
 use config::{config_exists, get_model_storage_path, load_config, save_config, AppConfig, AppServices};
@@ -145,7 +146,7 @@ fn record_workflow_timing(app: AppHandle, label: String, duration_ms: u64) -> Re
         .lock()
         .map_err(|e| e.to_string())?;
     if matches!(label.as_str(), "shortcut_to_recording_ready_ms" | "prepare_target_ms"
-        | "key_match_ms" | "keydown_to_recording_ready_ms") {
+        | "key_match_ms" | "worker_queue_ms" | "keydown_to_recording_ready_ms") {
         info!(target: "voconly::mic_metrics", "[Mic] {}={}", label, duration_ms);
     } else if matches!(label.as_str(),
         "stop_to_asr_result_ms" | "stop_to_recovery_ms" | "asr_to_llm_result_ms"
@@ -1484,6 +1485,7 @@ async fn is_autostart_enabled() -> Result<bool, String> {
 /// later microphone-start command accidentally lock a newly focused window.
 #[tauri::command]
 fn prepare_recording_target(app: AppHandle) -> Result<serde_json::Value, String> {
+    voice::require_legacy()?;
     let rapid = app.state::<AppState>().rapid_recording.load(Ordering::Acquire);
     let captured = capture_recording_target(app)?;
     Ok(serde_json::json!({ "captured": captured, "rapid": rapid }))
@@ -1571,6 +1573,7 @@ async fn rapid_recording(app: AppHandle, enabled: Option<bool>) -> Result<&'stat
 
 #[tauri::command]
 async fn start_vad_recording(app: AppHandle, scene_id: String, start_cue: Option<bool>) -> Result<(), String> {
+    voice::require_legacy()?;
     let started = Instant::now();
     let warm_codex = tauri::async_runtime::spawn_blocking(move || {
         start_capture(app, scene_id, started, start_cue.unwrap_or(false))
@@ -1715,7 +1718,7 @@ fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cu
         if let Ok(mut is_recording_guard) = state.is_recording.lock() {
             *is_recording_guard = false;
         }
-        // Keep the shortcut-time input target across the frontend's bounded
+        // Keep the shortcut-time input target across the controller's bounded
         // automatic start retries. The next user-initiated recording prepares a
         // fresh target, and cancel/delivery still clear it explicitly.
         return Err(error);
@@ -1814,6 +1817,12 @@ async fn preinit_audio_capture(app: AppHandle) -> Result<(), String> {
 /// Stop VAD-based recording
 #[tauri::command]
 async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
+    voice::require_legacy()?;
+    tauri::async_runtime::spawn_blocking(move || stop_capture(app))
+        .await.map_err(|e| e.to_string())?
+}
+
+fn stop_capture(app: AppHandle) -> Result<(), String> {
     info!("[Capture] Stopping VAD recording...");
     update_recording_diagnostic(&app, "stopping", None, "Stop shortcut accepted");
 
@@ -1927,6 +1936,12 @@ async fn stop_vad_recording(app: AppHandle) -> Result<(), String> {
 /// Cancel VAD-based recording and discard audio
 #[tauri::command]
 async fn cancel_recording(app: AppHandle) -> Result<(), String> {
+    voice::require_legacy()?;
+    tauri::async_runtime::spawn_blocking(move || discard_capture(app))
+        .await.map_err(|e| e.to_string())?
+}
+
+fn discard_capture(app: AppHandle) -> Result<(), String> {
     info!("[Capture] Cancelling VAD recording...");
     #[cfg(windows)]
     {
@@ -1997,6 +2012,7 @@ async fn cancel_recording(app: AppHandle) -> Result<(), String> {
 /// Called when recording starts, unregistered when recording ends
 #[tauri::command]
 async fn register_esc_cancel(app: AppHandle) -> Result<(), String> {
+    voice::require_legacy()?;
     info!("[ESC] Registering ESC as cancel shortcut...");
 
     // Check if already registered
@@ -2456,6 +2472,7 @@ fn main() {
             #[cfg(windows)]
             recording_input_target: Mutex::new(None),
         })
+        .manage(voice::Controller::default())
         .manage(app_services)
         .manage(Mutex::new(audio::recovery::Inbox::default()))
         .manage(performance_state)
@@ -2515,6 +2532,11 @@ fn main() {
             enable_autostart,
             disable_autostart,
             is_autostart_enabled,
+            voice::native_voice_enabled,
+            voice::configure_voice_shortcuts,
+            voice::voice_snapshot,
+            voice::claim_voice_session,
+            voice::finish_voice_session,
             // VAD recording commands
             prepare_recording_target,
             start_vad_recording,
@@ -2799,7 +2821,9 @@ fn main() {
                     if event_id.starts_with("scene_") {
                         let scene_id = event_id.strip_prefix("scene_").unwrap_or("");
                         info!("Scene shortcut triggered from tray: {}", scene_id);
-                        if let Err(e) = app.emit("shortcut-triggered", scene_id) {
+                        if voice::native_voice_enabled() {
+                            voice::tray_toggle(app, scene_id);
+                        } else if let Err(e) = app.emit("shortcut-triggered", scene_id) {
                             error!("Failed to emit scene shortcut event: {}", e);
                         }
                         return;

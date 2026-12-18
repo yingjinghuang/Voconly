@@ -8,6 +8,9 @@ use tauri::Emitter;
 #[cfg(target_os = "windows")]
 mod windows;
 
+#[cfg(windows)]
+pub use windows::install_shortcut_filter;
+
 #[cfg(target_os = "macos")]
 mod macos;
 
