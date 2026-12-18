@@ -72,7 +72,7 @@ Var WixMode
 Var OldMainBinaryName
 
 Name "${PRODUCTNAME}"
-BrandingText "Voconly   /   Windows x64"
+BrandingText " "
 Var VocMode
 Var VocOld
 Var VocBrowse
@@ -401,6 +401,13 @@ Function VocSetup
   Pop $0
   ${IfThen} $0 == error ${|} Abort ${|}
   SetCtlColors $0 0F172A FFFFFF
+  ; For the current-user bundle this is the first visible page.
+  !if "${LICENSE}" == ""
+    !if "${INSTALLMODE}" == "currentUser"
+      GetDlgItem $5 $HWNDPARENT 3
+      ShowWindow $5 ${SW_HIDE}
+    !endif
+  !endif
   GetDlgItem $1 $HWNDPARENT 1
   ${If} $VocMode == "upgrade"
     StrCpy $2 "$(VocUpgradeTitle)"
@@ -450,6 +457,8 @@ FunctionEnd
 Function VocDirectory
   Call SkipIfPassive
   ${IfThen} $VocBrowse != 1 ${|} Abort ${|}
+  GetDlgItem $5 $HWNDPARENT 3
+  ShowWindow $5 ${SW_SHOW}
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE VocDirectory
 !insertmacro MUI_PAGE_DIRECTORY

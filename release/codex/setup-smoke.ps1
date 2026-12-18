@@ -68,16 +68,27 @@ function Test-VoconlyPage([string]$Page,[string]$Expected) {
         $proc.Dispose()
     }
 }
-$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Voconly'
-if (Test-Path -LiteralPath $key) { throw 'Refusing to overwrite an existing installation.' }
+$key = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Voconly'
+$hive = [Microsoft.Win32.Registry]::CurrentUser
+$existing = $hive.OpenSubKey($key)
+if ($null -ne $existing) {
+    $existing.Dispose()
+    throw 'Refusing to overwrite an existing installation.'
+}
 Test-VoconlyPage 'install' 'Change folder|更改安装位置'
-New-Item -Path $key -ErrorAction Stop | Out-Null
+# Fresh runners may not have an HKCU Uninstall parent. CreateSubKey builds
+# the whole missing path. Only our temporary leaf is removed on exit.
+$fixture = $hive.CreateSubKey($key)
 try {
-    New-ItemProperty $key -Name DisplayVersion -Value '0.6.11' | Out-Null
-    New-ItemProperty $key -Name UninstallString -Value 'fixture-only' | Out-Null
+    $fixture.SetValue('DisplayName','Voconly')
+    $fixture.SetValue('DisplayVersion','0.6.11')
+    $fixture.SetValue('UninstallString','fixture-only')
+    $fixture.Flush()
     Test-VoconlyPage 'upgrade' '0\.6\.11'
-    Set-ItemProperty $key -Name DisplayVersion -Value $Version
+    $fixture.SetValue('DisplayVersion',$Version)
+    $fixture.Flush()
     Test-VoconlyPage 'repair' 'Repair Voconly|修复 Voconly'
 } finally {
-    Remove-Item -LiteralPath $key
+    $fixture.Dispose()
+    $hive.DeleteSubKey($key,$false)
 }
