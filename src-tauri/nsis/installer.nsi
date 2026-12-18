@@ -1,10 +1,6 @@
-; Custom NSIS template for Voconly.
-; Based on Tauri default template with PageLeaveReinstall logic fix:
-; UpdateMode check is now before WixMode check to prevent uninstall prompt during updates.
-;
-; When upgrading Tauri, diff this file against the new upstream template and
-; merge changes while preserving the PageLeaveReinstall modification.
-
+; Voconly Personal installer, based on the Tauri NSIS template.
+; Keep the native directory validator, shell integration, MSI migration and
+; downgrade checks when updating the template. Normal NSIS upgrades are in-place.
 Unicode true
 ManifestDPIAware true
 ; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
@@ -76,7 +72,14 @@ Var WixMode
 Var OldMainBinaryName
 
 Name "${PRODUCTNAME}"
-BrandingText "${COPYRIGHT}"
+BrandingText "Voconly   /   Windows x64"
+Var VocMode
+Var VocOld
+Var VocBrowse
+Var VocHeading
+Var VocLabel
+Var VocDelete
+Var VocDeleteSelected
 OutFile "${OUTFILE}"
 
 ; We don't actually use this value as default install path,
@@ -139,6 +142,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; Installer header image
 !if "${HEADERIMAGE}" != ""
   !define MUI_HEADERIMAGE
+  !define MUI_HEADERIMAGE_RIGHT
   !define MUI_HEADERIMAGE_BITMAP  "${HEADERIMAGE}"
 !endif
 
@@ -148,9 +152,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
 ; Installer pages, must be ordered as they appear
-; 1. Welcome Page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-!insertmacro MUI_PAGE_WELCOME
+!define MUI_INSTFILESPAGE_COLORS "15253A FFFFFF"
+!define MUI_ABORTWARNING
 
 ; 2. License Page (if defined)
 !if "${LICENSE}" != ""
@@ -169,6 +172,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 Var ReinstallPageCheck
 Page custom PageReinstall PageLeaveReinstall
 Function PageReinstall
+  StrCpy $VocMode "install"
+  StrCpy $WixMode 0
   ; Uninstall previous WiX installation if exists.
   ;
   ; A WiX installer stores the installation info in registry
@@ -213,8 +218,21 @@ Function PageReinstall
   ${EndIf}
   ${IfThen} $R0 == "" ${|} StrCpy $R4 "$(unknown)" ${|}
 
+  StrCpy $VocOld $R0
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
+  ; Ordinary upgrades replace only the program. Never run the old
+  ; uninstaller or offer deletion of personal data during an upgrade.
+  ${If} $WixMode = 0
+  ${AndIf} $VocOld != ""
+    ${If} $R0 == 1
+      StrCpy $VocMode "upgrade"
+      Abort
+    ${ElseIf} $R0 == 0
+      StrCpy $VocMode "repair"
+      Abort
+    ${EndIf}
+  ${EndIf}
   ; Reinstalling the same version
   ${If} $R0 = 0
     StrCpy $R1 "$(alreadyInstalledLong)"
@@ -372,8 +390,68 @@ Function PageLeaveReinstall
   reinst_done:
 FunctionEnd
 
-; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+ ; One overview for setup, repair and in-place updates. Only a new
+; installation exposes the separate, validated destination picker.
+Page custom VocSetup
+Function VocSetup
+  Call SkipIfPassive
+  StrCpy $VocBrowse 0
+  !insertmacro MUI_HEADER_TEXT "Voconly" "$(VocTagline)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${IfThen} $0 == error ${|} Abort ${|}
+  SetCtlColors $0 0F172A FFFFFF
+  GetDlgItem $1 $HWNDPARENT 1
+  ${If} $VocMode == "upgrade"
+    StrCpy $2 "$(VocUpgradeTitle)"
+    StrCpy $3 "$(VocKeep)"
+    SendMessage $1 ${WM_SETTEXT} 0 "STR:$(VocUpgrade)"
+  ${ElseIf} $VocMode == "repair"
+    StrCpy $2 "$(VocRepairTitle)"
+    StrCpy $3 "$(VocKeep)"
+    SendMessage $1 ${WM_SETTEXT} 0 "STR:$(VocRepair)"
+  ${Else}
+    StrCpy $2 "$(VocInstallTitle)"
+    StrCpy $3 "$(VocNew)"
+    SendMessage $1 ${WM_SETTEXT} 0 "STR:$(VocInstall)"
+  ${EndIf}
+  ${NSD_CreateLabel} 8u 6u 96% 21u "$2"
+  Pop $4
+  SetCtlColors $4 111827 FFFFFF
+  SendMessage $4 ${WM_SETFONT} $VocHeading 1
+  ${NSD_CreateLabel} 8u 32u 95% 27u "$3"
+  Pop $4
+  SetCtlColors $4 475569 FFFFFF
+  ${NSD_CreateLabel} 8u 65u 56% 13u "$(VocLocation)"
+  Pop $4
+  SetCtlColors $4 111827 FFFFFF
+  SendMessage $4 ${WM_SETFONT} $VocLabel 1
+  ${If} $VocMode == "install"
+    ${NSD_CreateLink} 68% 65u 30% 13u "$(VocChange)"
+    Pop $4
+    SetCtlColors $4 047857 FFFFFF
+    ${NSD_OnClick} $4 VocChangeDir
+  ${EndIf}
+  ${NSD_CreateLabel} 8u 81u 95% 26u "$INSTDIR"
+  Pop $4
+  SetCtlColors $4 475569 FFFFFF
+  ${NSD_CreateLabel} 8u 114u 95% 17u "$(VocScope)"
+  Pop $4
+  SetCtlColors $4 047857 FFFFFF
+  nsDialogs::Show
+FunctionEnd
+
+Function VocChangeDir
+  Pop $0
+  StrCpy $VocBrowse 1
+  SendMessage $HWNDPARENT ${WM_COMMAND} 1 0
+FunctionEnd
+
+Function VocDirectory
+  Call SkipIfPassive
+  ${IfThen} $VocBrowse != 1 ${|} Abort ${|}
+FunctionEnd
+!define MUI_PAGE_CUSTOMFUNCTION_PRE VocDirectory
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
@@ -386,15 +464,21 @@ Var AppStartMenuFolder
 !endif
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
-; 7. Installation page
+; 7. Progress and completion
+Function VocProgress
+  ${If} $VocMode == "upgrade"
+    !insertmacro MUI_HEADER_TEXT "$(VocUpdating)" "$(VocProgressHint)"
+  ${Else}
+    !insertmacro MUI_HEADER_TEXT "$(VocInstalling)" "$(VocProgressHint)"
+  ${EndIf}
+FunctionEnd
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW VocProgress
 !insertmacro MUI_PAGE_INSTFILES
 
-; 8. Finish page
-;
-; Don't auto jump to finish page after installation page,
-; because the installation page has useful info that can be used debug any issues with the installer.
-!define MUI_FINISHPAGE_NOAUTOCLOSE
-; Use show readme button in the finish page as a button create a desktop shortcut
+!define MUI_FINISHPAGE_TITLE "$(VocReady)"
+!define MUI_FINISHPAGE_TEXT "$(VocStart)"
+!define MUI_FINISHPAGE_RUN_TEXT "$(VocLaunch)"
+!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut
@@ -409,46 +493,30 @@ Function RunMainBinary
 FunctionEnd
 
 ; Uninstaller Pages
-; 1. Confirm uninstall page
-Var DeleteAppDataCheckbox
-Var DeleteAppDataCheckboxState
-!define /ifndef WS_EX_LAYOUTRTL         0x00400000
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
-Function un.ConfirmShow ; Add add a `Delete app data` check box
-  ; $1 inner dialog HWND
-  ; $2 window DPI
-  ; $3 style
-  ; $4 x
-  ; $5 y
-  ; $6 width
-  ; $7 height
-  FindWindow $1 "#32770" "" $HWNDPARENT ; Find inner dialog
-  System::Call "user32::GetDpiForWindow(p r1) i .r2"
-  ${If} $(^RTL) = 1
-    StrCpy $3 "${__NSD_CheckBox_EXSTYLE} | ${WS_EX_LAYOUTRTL}"
-    IntOp $4 50 * $2
-  ${Else}
-    StrCpy $3 "${__NSD_CheckBox_EXSTYLE}"
-    IntOp $4 0 * $2
-  ${EndIf}
-  IntOp $5 100 * $2
-  IntOp $6 400 * $2
-  IntOp $7 25 * $2
-  IntOp $4 $4 / 96
-  IntOp $5 $5 / 96
-  IntOp $6 $6 / 96
-  IntOp $7 $7 / 96
-  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
-  Pop $DeleteAppDataCheckbox
-  SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
-  SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
+ ; One explicit, initially unchecked opt-in replaces two conflicting prompts.
+UninstPage custom un.VocConfirm un.VocConfirmLeave
+Function un.VocConfirm
+  Call un.SkipIfPassive
+  !insertmacro MUI_HEADER_TEXT "Voconly" "$(VocRemove)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${IfThen} $0 == error ${|} Abort ${|}
+  SetCtlColors $0 111827 FFFFFF
+  ${NSD_CreateLabel} 8u 9u 95% 36u "$(VocRemoveNote)"
+  Pop $1
+  SetCtlColors $1 334155 FFFFFF
+  ${NSD_CreateCheckbox} 8u 54u 95% 22u "$(VocDeleteData)"
+  Pop $VocDelete
+  ${NSD_Uncheck} $VocDelete
+  SetCtlColors $VocDelete 111827 FFFFFF
+  ${NSD_CreateLabel} 8u 84u 95% 32u "$(VocDeleteNote)"
+  Pop $1
+  SetCtlColors $1 92400E FFFFFF
+  nsDialogs::Show
 FunctionEnd
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
-Function un.ConfirmLeave
-  SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
+Function un.VocConfirmLeave
+  ${NSD_GetState} $VocDelete $VocDeleteSelected
 FunctionEnd
-!define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
-!insertmacro MUI_UNPAGE_CONFIRM
 
 ; 2. Uninstalling Page
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -462,7 +530,57 @@ FunctionEnd
   !include "{{this}}"
 {{/each}}
 
+LangString VocFont ${LANG_ENGLISH} "Segoe UI"
+LangString VocFont ${LANG_SIMPCHINESE} "Microsoft YaHei UI"
+LangString VocTagline ${LANG_ENGLISH} "Voice typing for Windows"
+LangString VocTagline ${LANG_SIMPCHINESE} "Windows 语音输入"
+LangString VocInstallTitle ${LANG_ENGLISH} "Install Voconly ${VERSION}"
+LangString VocInstallTitle ${LANG_SIMPCHINESE} "安装 Voconly ${VERSION}"
+LangString VocUpgradeTitle ${LANG_ENGLISH} "Update $VocOld  →  ${VERSION}"
+LangString VocUpgradeTitle ${LANG_SIMPCHINESE} "更新版本   $VocOld  →  ${VERSION}"
+LangString VocRepairTitle ${LANG_ENGLISH} "Repair Voconly ${VERSION}"
+LangString VocRepairTitle ${LANG_SIMPCHINESE} "修复 Voconly ${VERSION}"
+LangString VocNew ${LANG_ENGLISH} "Use a shortcut to dictate into your editor. Set up speech recognition and optional text polishing after installation."
+LangString VocNew ${LANG_SIMPCHINESE} "用快捷键在当前窗口语音输入。安装后可配置语音识别，并按需选择本地 Codex 或 API 润色。"
+LangString VocKeep ${LANG_ENGLISH} "Only the application files will change. Your shortcuts, settings, vocabulary and dictation history will stay in place."
+LangString VocKeep ${LANG_SIMPCHINESE} "只替换程序文件，保留你的快捷键、服务配置、个人词典和录音历史。"
+LangString VocInstall ${LANG_ENGLISH} "&Install"
+LangString VocInstall ${LANG_SIMPCHINESE} "立即安装(&I)"
+LangString VocUpgrade ${LANG_ENGLISH} "&Update"
+LangString VocUpgrade ${LANG_SIMPCHINESE} "立即更新(&U)"
+LangString VocRepair ${LANG_ENGLISH} "&Repair"
+LangString VocRepair ${LANG_SIMPCHINESE} "修复安装(&R)"
+LangString VocLocation ${LANG_ENGLISH} "Installation folder"
+LangString VocLocation ${LANG_SIMPCHINESE} "安装位置"
+LangString VocChange ${LANG_ENGLISH} "Change folder"
+LangString VocChange ${LANG_SIMPCHINESE} "更改安装位置"
+LangString VocScope ${LANG_ENGLISH} "Windows x64     /     Current user only"
+LangString VocScope ${LANG_SIMPCHINESE} "Windows x64     /     仅为当前用户安装"
+LangString VocUpdating ${LANG_ENGLISH} "Updating Voconly"
+LangString VocUpdating ${LANG_SIMPCHINESE} "正在更新 Voconly"
+LangString VocInstalling ${LANG_ENGLISH} "Installing Voconly"
+LangString VocInstalling ${LANG_SIMPCHINESE} "正在安装 Voconly"
+LangString VocProgressHint ${LANG_ENGLISH} "Setting up version ${VERSION} for your Windows account."
+LangString VocProgressHint ${LANG_SIMPCHINESE} "正在为当前 Windows 账户配置 ${VERSION} 版。"
+LangString VocReady ${LANG_ENGLISH} "Voconly ${VERSION} is ready"
+LangString VocReady ${LANG_SIMPCHINESE} "Voconly ${VERSION} 已就绪"
+LangString VocStart ${LANG_ENGLISH} "Open Voconly to check your shortcuts. Press once to start dictating and again to finish. Press Esc to cancel."
+LangString VocStart ${LANG_SIMPCHINESE} "打开 Voconly 即可查看快捷键。按一次开始录音，再按一次结束。按 Esc 取消本次录音。"
+LangString VocLaunch ${LANG_ENGLISH} "Open Voconly"
+LangString VocLaunch ${LANG_SIMPCHINESE} "启动 Voconly"
+LangString VocRemove ${LANG_ENGLISH} "Uninstall Voconly"
+LangString VocRemove ${LANG_SIMPCHINESE} "卸载 Voconly"
+LangString VocRemoveNote ${LANG_ENGLISH} "Uninstalling removes the app and shortcuts. Your personal data will be kept unless you choose to remove it below."
+LangString VocRemoveNote ${LANG_SIMPCHINESE} "卸载会移除程序和快捷方式。默认保留个人数据，重新安装后仍可使用。"
+LangString VocDeleteData ${LANG_ENGLISH} "Also delete my local Voconly data"
+LangString VocDeleteData ${LANG_SIMPCHINESE} "同时删除此电脑上的 Voconly 个人数据"
+LangString VocDeleteNote ${LANG_ENGLISH} "This permanently deletes local history, models, vocabulary and settings. This action cannot be undone."
+LangString VocDeleteNote ${LANG_SIMPCHINESE} "勾选后将永久删除本地历史记录、模型、词典和设置，无法恢复。"
+
 Function .onInit
+  StrCpy $VocMode "install"
+  CreateFont $VocHeading "$(VocFont)" 14 600
+  CreateFont $VocLabel "$(VocFont)" 9 600
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -855,7 +973,9 @@ Section Uninstall
 
   ; Delete app data if the checkbox is selected
   ; and if not updating
-  ${If} $DeleteAppDataCheckboxState = 1
+  ${If} $VocDeleteSelected = 1
+  ${AndIf} $PassiveMode <> 1
+  ${AndIfNot} ${Silent}
   ${AndIf} $UpdateMode <> 1
     ; Clear the install location $INSTDIR from registry
     DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
@@ -867,6 +987,7 @@ Section Uninstall
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
     SetShellVarContext current
+    RmDir /r "$LOCALAPPDATA\Voconly\User Data"
     RmDir /r "$APPDATA\${BUNDLEID}"
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
   ${EndIf}

@@ -52,6 +52,12 @@ Major fork-specific improvements:
 4. Configure a scene shortcut, press once to start dictation, and press again to finish.
 5. Stop with the No Polish scene shortcut for a raw transcript. Press Esc to cancel.
 
+### Windows setup and dictation
+
+Run the 0.7.1 installer over an existing installation. It offers an in-place update for older NSIS versions and a repair for the same version. Removal keeps personal data by default. The English and Chinese wizard uses the artwork in `src-tauri/nsis`. Run `node src-tauri/nsis/artwork.mjs` to regenerate the bitmaps and setup icon.
+
+The standard Windows build now owns the full dictation session in Rust. After the capture worker finishes, one task checks for missing segments, applies the selected editing mode, attempts insertion once and persists history. The UI can reattach without starting another model request or paste.
+
 ### Windows recording control
 
 Since 0.7.0, the standard Windows installer uses Rust to match shortcuts and control recording, including a stop requested while the microphone opens. Existing shortcut, ASR and polishing settings carry over. To temporarily restore the old controller, quit from the tray and launch Voconly with `VOCONLY_LEGACY_SHORTCUTS=1` in its environment. Remove the variable and restart to switch back.

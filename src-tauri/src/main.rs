@@ -504,6 +504,11 @@ fn check_signature_changed() -> bool {
 #[cfg(windows)]
 #[tauri::command]
 async fn simulate_input(app: AppHandle, text: String) -> Result<text_input::InputOutcome, String> {
+    insert_windows_text(app, text, false).await
+}
+
+#[cfg(windows)]
+async fn insert_windows_text(app: AppHandle, text: String, require_original: bool) -> Result<text_input::InputOutcome, String> {
     use text_input::{InputOutcome, InputStatus, windows::InputTarget};
     let start = Instant::now();
     info!("[simulate_input] START chars={}", text.chars().count());
@@ -522,6 +527,11 @@ async fn simulate_input(app: AppHandle, text: String) -> Result<text_input::Inpu
             info!("[simulate_input] Using recording-start input target");
             target
         }
+        // A new foreground window after a long model request is not a
+        // substitute for a missing recording target. Offer manual recovery.
+        None if require_original => return Ok(InputOutcome::new(
+            InputStatus::NotSubmitted, "none", Some("missing_recording_target".into()), false,
+        )),
         None => match InputTarget::capture() {
             Ok(target) => target,
             Err(reason) => {
@@ -2535,8 +2545,7 @@ fn main() {
             voice::native_voice_enabled,
             voice::configure_voice_shortcuts,
             voice::voice_snapshot,
-            voice::claim_voice_session,
-            voice::finish_voice_session,
+            voice::take_voice_result,
             // VAD recording commands
             prepare_recording_target,
             start_vad_recording,

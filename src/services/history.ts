@@ -153,6 +153,15 @@ export async function saveHistory(history: HistoryRecord[]): Promise<void> {
   }
 }
 
+// A native receipt is already committed to SQLite. Update the same cache
+// and dashboard as legacy entries without a second write after a reload.
+export function acceptStoredRecord(record: HistoryRecord): void {
+  if (historyCache?.some(item => item.id === record.id)) return;
+  if (historyCache !== null) historyCache = [record, ...historyCache].slice(0, 100);
+  if (totalCount > 0) totalCount += 1;
+  notifyHistoryUpdated();
+}
+
 /**
  * 添加一条历史记录
  */
@@ -168,15 +177,7 @@ export async function addHistoryRecord(record: Omit<HistoryRecord, 'id'>): Promi
 
     const newRecord = fromRustRecord(rustRecord);
 
-    // 更新缓存（添加到开头）
-    if (historyCache !== null) {
-      historyCache = [newRecord, ...historyCache].slice(0, 100);
-    }
-
-    // 更新总数
-    totalCount += 1;
-    notifyHistoryUpdated();
-
+    acceptStoredRecord(newRecord);
     return newRecord;
   } catch (error) {
     log.error(`Failed to add history record: ${error}`);

@@ -41,6 +41,9 @@
       "nsis": {
         "installMode": "currentUser",
         "installerHooks": "./hooks/nsis-hooks.nsh",
+        "installerIcon": "./nsis/setup.ico",
+        "headerImage": "./nsis/header.bmp",
+        "sidebarImage": "./nsis/sidebar.bmp",
         "template": "nsis/installer.nsi",
         "languages": [
           "SimpChinese",

@@ -30,7 +30,7 @@ import {
 } from './services/performance';
 import { typeTextSafe, type InputOutcome } from './services/keyboard';
 import { showFloatPanel, hideFloatPanel } from './services/floatPanel';
-import { addHistoryRecord, loadHistory, clearHistory, deleteHistoryRecord } from './services/history';
+import { acceptStoredRecord, addHistoryRecord, loadHistory, clearHistory, deleteHistoryRecord } from './services/history';
 import { learnDictionaryCorrection } from './services/dictionary';
 import { checkModelExists } from './services/downloader';
 import { switchAsrModel } from './services/whisper';
@@ -916,7 +916,7 @@ function App() {
     };
   }, []);
 
-  // Recorder hook - must be defined before runVoiceWorkflow
+  // Recorder hook - must be defined before runLegacyWorkflow
   const recorder = useRecorder({
     maxDuration: config?.maxRecordingDuration ?? 180, // 使用配置中的值，默认为180秒（3分钟）
     deviceId: config?.defaultMicrophone,
@@ -932,7 +932,7 @@ function App() {
       const scene = currentSceneRef.current;
       log.debug(`currentSceneRef: ${scene ? getSceneDisplayName(scene, t, config?.llmPromptPresets?.customPresets) : 'null'}`);
       if (scene) {
-        await runVoiceWorkflow(scene, audioData);
+        await runLegacyWorkflow(scene, audioData);
       } else {
         log.warn('No current scene, skipping workflow');
       }
@@ -1158,7 +1158,7 @@ function App() {
     }
   }, [deliveryRecovery, showToast, t]);
 
-  const runVoiceWorkflow = useCallback(async (scene: Scene, audioData?: { duration: number } | null, nativeSession = false) => {
+  const runLegacyWorkflow = useCallback(async (scene: Scene, audioData?: { duration: number } | null) => {
     // Prevent duplicate workflow runs
     if (isWorkflowRunningRef.current) {
       log.debug('VoiceWorkflow already running, skipping duplicate');
@@ -1560,9 +1560,7 @@ function App() {
       await hideFloatPanelStatus('workflow-error');
     } finally {
       try {
-        if (!nativeSession) {
-          await invoke('unregister_esc_cancel').catch(err => log.warn(String(err)));
-        }
+        await invoke('unregister_esc_cancel').catch(err => log.warn(String(err)));
         await closingPanel;
       } finally {
         isWorkflowRunningRef.current = false;
@@ -1711,8 +1709,16 @@ function App() {
     showToast({ type: 'error', title: t('toast.recordingFailed'), description: String(error).slice(0, 260) });
   };
 
-  const native = useNativeVoice(config?.scenes, async notice => {
-    const { phase, sceneId, cueAt, elapsedMs } = notice;
+  type VoiceReceipt =
+    | { kind: 'empty' }
+    | { kind: 'recovery'; item: RecoveryView; duration: number }
+    | { kind: 'delivered'; delivery: InputOutcome; record: HistoryRecord | null;
+        unsaved: string | null; learned: boolean; warning: string | null };
+  const lastVoiceId = useRef(0);
+  const hiddenVoiceId = useRef(0);
+  const native = useNativeVoice(config?.scenes, getDefaultPresets(t), async notice => {
+    const { phase, sceneId, cueAt, id } = notice;
+    lastVoiceId.current = id;
     const scene = config?.scenes.find(s => s.id === sceneId) ??
       (currentSceneRef.current?.id === sceneId ? currentSceneRef.current : null);
     const name = scene ? getSceneDisplayName(scene, t, config?.llmPromptPresets?.customPresets) : '';
@@ -1734,24 +1740,62 @@ function App() {
       });
       return;
     }
-    if (phase === 'stopping') {
-      stopRequestedAt.current = performance.now() - elapsedMs;
+    if (phase === 'processing' && cueAt != null && config?.recordingSoundCues !== false) {
+      void playRecordingCue('stop');
+    }
+    if (phase === 'stopping' || phase === 'polishing' || phase === 'processing') {
+      if (phase === 'processing' && cueAt != null) return;
+      const polishing = phase === 'polishing';
       void showFloatPanelStatus('transcribing', name, undefined, {
         modelId: 'api:' + (config?.asrApi?.realtime ? 'gpt-live-transcribe' : config?.asrApi?.model || 'gpt-transcribe'),
-        device: 'GPU', audioDuration: 0, isTranscribing: true, skipLlm: scene?.promptType === 'noPolish',
+        device: 'GPU', audioDuration: pendingTranscribeDurationRef.current,
+        isTranscribing: true, skipLlm: scene?.promptType === 'noPolish' && !scene?.customPrompt,
+        hasLlmProfile: polishing, llmModelId: config?.globalModelConfig?.llm?.model,
+        textLen: notice.textLen, processingPhase: polishing ? 'polishing' : 'asr',
       });
       return;
     }
     isSegmentTranscribeActiveRef.current = false;
     currentSceneRef.current = null;
-    if (phase === 'ready' && scene) {
-      stopRequestedAt.current = performance.now() - elapsedMs;
-      if (config?.recordingSoundCues !== false) void playRecordingCue('stop');
-      await runVoiceWorkflow(scene, null, true);
+    streamingTextRef.current = '';
+    recordingDurationRef.current = 0;
+    if (phase === 'inserting') {
+      hiddenVoiceId.current = id;
+      await hideFloatPanelStatus('voice-inserting');
       return;
     }
-    streamingTextRef.current = '';
-    stopRequestedAt.current = null;
+    if (phase === 'completed') {
+      const result = await invoke<VoiceReceipt | null>('take_voice_result', { id });
+      const current = lastVoiceId.current === id;
+      if (result?.kind === 'delivered') {
+        const { record, delivery, unsaved, learned, warning } = result;
+        if (record) {
+          acceptStoredRecord(record);
+          setHistory(prev => [record, ...prev.filter(r => r.id !== record.id)]);
+        } else {
+          showToast({ type: 'warning', title: t('toast.historyWriteFailed') });
+        }
+        if (learned) void loadConfig().then(setConfig).catch(error => log.warn(String(error)));
+        if (!current) return;
+        reportTextDelivery(delivery, record?.content ?? unsaved ?? '');
+        if (warning) {
+          const error = warning.startsWith('uai_')
+            ? t('uai.errors.' + warning, { defaultValue: t('uai.errors.uai_response') })
+            : warning.startsWith('CONTEXT_TOO_LONG:') ? 'CONTEXT_TOO_LONG'
+            : warning === 'empty_response' ? t('toast.emptyPolish') : warning;
+          await emitTo<LlmErrorPayload>('float-panel', 'llm-error', {
+            error, originalTextOutput: delivery.status === 'confirmed' || delivery.status === 'submitted',
+          });
+          return;
+        }
+      } else if (result?.kind === 'recovery') {
+        const item = { ...result.item, timestamp: Date.now(), duration: result.duration };
+        setPendingDictations(items => [...items.filter(previous => previous.id !== item.id), item]);
+        if (current) void getCurrentWindow().show();
+      }
+      if (current && hiddenVoiceId.current !== id) await hideFloatPanelStatus('voice-complete');
+      return;
+    }
     await hideFloatPanelStatus('voice-' + phase);
     if (phase !== 'cancelled') {
       if (config?.recordingSoundCues !== false) void playRecordingCue('error');

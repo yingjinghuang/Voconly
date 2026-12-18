@@ -68,6 +68,8 @@ jobs:
         run: |
           pnpm build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node src-tauri/nsis/artwork.mjs --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tests/record-shortcuts.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test tests/home-stats.test.mts src/services/codexHealth.test.mjs
@@ -125,6 +127,21 @@ jobs:
 
       - name: Build Voconly installer
         run: pnpm tauri build
+
+      - name: Check install, upgrade and repair pages
+        if: env.CODEX_RELEASE_BUILD == 'true'
+        shell: pwsh
+        timeout-minutes: 3
+        run: ./release/codex/setup-smoke.ps1 -Version "${{ steps.metadata.outputs.version }}"
+
+      - name: Save setup previews
+        if: always() && env.CODEX_RELEASE_BUILD == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Voconly-Setup-Preview
+          path: setup-preview/*.png
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Prepare installer, checksum and source metadata
         run: node release/codex/artifacts.mjs prepare

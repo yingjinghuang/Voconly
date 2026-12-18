@@ -82,7 +82,7 @@ pub struct LlmHealthResponse {
 }
 
 /// 根据预设名称获取提示词
-fn get_preset_prompt(presets: Option<&UserPromptPresets>, preset_name: &str) -> String {
+pub(crate) fn get_preset_prompt(presets: Option<&UserPromptPresets>, preset_name: &str) -> String {
     let result = match preset_name {
         "lightPolish" => presets.and_then(|p| empty_to_none(&p.light_polish)),
         "translate" => presets.and_then(|p| empty_to_none(&p.translate)),

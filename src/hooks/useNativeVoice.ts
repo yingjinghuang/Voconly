@@ -1,24 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { Scene } from '../types';
+import type { Scene, UserPromptPresets } from '../types';
 
-const order = { starting: 1, stopping: 2, ready: 3, cancelled: 4, failed: 4 };
+const order = { starting: 1, stopping: 2, processing: 3, polishing: 4, inserting: 5, completed: 6, cancelled: 6, failed: 6 };
 export type VoiceNotice = {
   id: number;
   phase: keyof typeof order;
   sceneId: string;
   cueAt: number | null;
   elapsedMs: number;
+  textLen: number;
   error: string | null;
 };
 
-// A document reload can interrupt a delivery. Reattaching must release its
-// old claim without replaying text that may already have reached the editor.
-const client = crypto.getRandomValues(new Uint32Array(4)).join('-');
-
 export function useNativeVoice(
   scenes: Scene[] | undefined,
+  defaultPrompts: UserPromptPresets,
   onNotice: (notice: VoiceNotice) => Promise<void>,
   onError: (error: unknown) => void,
 ) {
@@ -31,6 +29,7 @@ export function useNativeVoice(
   callbacks.current = { onNotice, onError, scenes };
   const last = useRef({ id: 0, rank: 0 });
   const loaded = scenes !== undefined;
+  const defaults = JSON.stringify(defaultPrompts);
   const bindings = JSON.stringify((scenes ?? [])
     .filter(scene => scene.enabled && scene.shortcut)
     .map(scene => [scene.id, scene.shortcut]));
@@ -46,22 +45,8 @@ export function useNativeVoice(
       if (disposed || id < last.current.id || (id === last.current.id && rank <= last.current.rank)) return;
       last.current = { id, rank };
       setRecording(phase === 'starting' || phase === 'stopping');
-      const received = performance.now();
       try {
-        if (phase !== 'ready') {
-          await callbacks.current.onNotice(notice);
-          return;
-        }
-        // The snapshot and the live event may arrive together. Only Rust can
-        // grant a claim, and Esc may have already cancelled it.
-        if (!await invoke<boolean>('claim_voice_session', { id, client })) return;
-        try {
-          if (!disposed) await callbacks.current.onNotice({
-            ...notice, elapsedMs: notice.elapsedMs + performance.now() - received,
-          });
-        } finally {
-          await invoke('finish_voice_session', { id, client });
-        }
+        await callbacks.current.onNotice(notice);
       } catch (error) {
         if (!disposed) callbacks.current.onError(error);
       }
@@ -74,8 +59,8 @@ export function useNativeVoice(
         setMode('legacy');
         return;
       }
-      // A completion can race the initial snapshot. Defer handling until
-      // the backend recognises this document as the active consumer.
+      // Snapshot and live events may overlap during a reload. They report
+      // progress only. The native worker owns insertion and history.
       const buffered: VoiceNotice[] = [];
       let attached = false;
       const unlisten = await listen<VoiceNotice>('voice-session', ({ payload }) => {
@@ -84,7 +69,7 @@ export function useNativeVoice(
       });
       if (disposed) return unlisten();
       detach = unlisten;
-      const snapshot = await invoke<VoiceNotice | null>('voice_snapshot', { client });
+      const snapshot = await invoke<VoiceNotice | null>('voice_snapshot');
       if (disposed) return;
       attached = true;
       if (snapshot) void receive(snapshot);
@@ -110,12 +95,14 @@ export function useNativeVoice(
     let stale = false;
     queue.current = queue.current.then(async () => {
       if (stale) return;
-      await invoke('configure_voice_shortcuts', { bindings: paused ? [] : JSON.parse(bindings) });
+      await invoke('configure_voice_shortcuts', {
+        bindings: paused ? [] : JSON.parse(bindings), defaults: JSON.parse(defaults),
+      });
       const { commands } = await import('@tauri-keyhook');
       if (!stale && !await commands.isListening()) await commands.startListen();
     }).catch(error => { if (!stale) callbacks.current.onError(error); });
     return () => { stale = true; };
-  }, [mode, bindings, paused]);
+  }, [mode, bindings, paused, defaults]);
 
   const setPaused = useCallback((value: boolean) => {
     window.clearTimeout(resume.current);

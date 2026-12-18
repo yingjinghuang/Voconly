@@ -2,6 +2,8 @@
 //! shortcuts and admits a transition. All audio and IPC work runs elsewhere.
 mod session;
 mod shortcuts;
+mod workflow;
+use workflow::{Receipt, Work};
 
 use crate::{AppServices, AppState};
 use session::{Job, Phase, Session};
@@ -18,7 +20,9 @@ struct Control {
     keys: Matcher,
     session: Session,
     armed: bool,
-    client: String,
+    defaults: crate::llm::UserPromptPresets,
+    ready_at: Option<Instant>,
+    completed: Option<(Notice, Receipt)>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -30,6 +34,7 @@ pub struct Notice {
     cue_at: Option<i64>,
     elapsed_ms: u64,
     error: Option<String>,
+    text_len: usize,
 }
 
 impl Notice {
@@ -41,6 +46,7 @@ impl Notice {
             cue_at: None,
             elapsed_ms: 0,
             error: None,
+            text_len: 0,
         }
     }
 
@@ -73,6 +79,7 @@ pub fn require_legacy() -> Result<(), String> {
 pub fn configure_voice_shortcuts(
     app: AppHandle,
     bindings: Vec<(String, String)>,
+    defaults: crate::llm::UserPromptPresets,
 ) -> Result<(), String> {
     if !native_voice_enabled() {
         return Err("Native shortcuts are disabled".into());
@@ -81,6 +88,7 @@ pub fn configure_voice_shortcuts(
     let next = Matcher::new(bindings);
     let voice = app.state::<Controller>();
     let mut control = voice.0.lock().map_err(|e| e.to_string())?;
+    control.defaults = defaults;
     control.keys = next;
     control.armed = armed;
     #[cfg(windows)]
@@ -88,24 +96,25 @@ pub fn configure_voice_shortcuts(
     Ok(())
 }
 
-// The frontend can reattach after a reload without starting a second
-// recording. A completed session is claimed exactly once before insertion.
+// Reloading the WebView can only observe native processing. No delivery
+// permission, transcript, credential or audio is broadcast to other windows.
 #[tauri::command]
-pub fn voice_snapshot(app: AppHandle, client: String) -> Option<Notice> {
+pub fn voice_snapshot(app: AppHandle) -> Option<Notice> {
     let voice = app.state::<Controller>();
-    let mut control = voice.0.lock().ok()?;
-    if control.client != client {
-        if control.session.phase == Phase::Delivering {
-            control.session.reset();
-        }
-        control.client = client;
-    }
+    let control = voice.0.lock().ok()?;
     let s = &control.session;
     let phase = match s.phase {
         Phase::Starting | Phase::Recording => "starting",
         Phase::Stopping => "stopping",
-        Phase::Ready => "ready",
-        _ => return None,
+        Phase::Ready | Phase::Delivering => "processing",
+        Phase::Idle => {
+            return control
+                .completed
+                .as_ref()
+                .filter(|(n, _)| n.id == s.id)
+                .map(|(n, _)| n.clone())
+        }
+        Phase::Cancelling => return None,
     };
     let mut n = Notice::new(s.id, s.scene.clone(), phase);
     n.elapsed_ms = s.stopped.map(elapsed).unwrap_or_default();
@@ -113,19 +122,13 @@ pub fn voice_snapshot(app: AppHandle, client: String) -> Option<Notice> {
 }
 
 #[tauri::command]
-pub fn claim_voice_session(app: AppHandle, id: u64, client: String) -> bool {
-    app.state::<Controller>()
-        .0
-        .lock()
-        .is_ok_and(|mut c| c.client == client && c.session.claim(id))
-}
-
-#[tauri::command]
-pub fn finish_voice_session(app: AppHandle, id: u64, client: String) -> bool {
-    app.state::<Controller>()
-        .0
-        .lock()
-        .is_ok_and(|mut c| c.client == client && c.session.finish(id))
+pub fn take_voice_result(app: AppHandle, id: u64) -> Option<Receipt> {
+    let voice = app.state::<Controller>();
+    let mut c = voice.0.lock().ok()?;
+    if c.completed.as_ref()?.0.id != id {
+        return None;
+    }
+    c.completed.take().map(|(_, result)| result)
 }
 
 fn elapsed(at: Instant) -> u64 {
@@ -204,6 +207,37 @@ fn dispatch(app: &AppHandle, id: u64, job: Job) {
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r);
+        let result = match result {
+            Ok(Some(work)) => {
+                let scene = work.scene.clone();
+                let mut status = Notice::new(id, scene.clone(), "processing");
+                status.cue_at = Some(chrono::Utc::now().timestamp_millis());
+                status.send(&app);
+                // Catch a panicking provider at the task boundary so a future
+                // recording is never blocked by an abandoned session.
+                let task = tauri::async_runtime::spawn(workflow::execute(app.clone(), id, work));
+                match task.await.map_err(|e| e.to_string()).and_then(|r| r) {
+                    Ok(receipt) => {
+                        let notice = Notice::new(id, scene, "completed");
+                        {
+                            let voice = app.state::<Controller>();
+                            let Ok(mut c) = voice.0.lock() else {
+                                return;
+                            };
+                            if !c.session.finish(id) {
+                                return;
+                            }
+                            c.completed = Some((notice.clone(), receipt));
+                        }
+                        notice.send(&app);
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            Ok(None) => Ok(()),
+            Err(e) => Err(e),
+        };
         if let Err(error) = result {
             log::warn!("[Voice] Session {id} failed: {error}");
             let voice = app.state::<Controller>();
@@ -317,33 +351,50 @@ fn start(app: &AppHandle, id: u64, press: &Press, accepted: Instant) -> Result<(
     unreachable!()
 }
 
-fn run(app: &AppHandle, id: u64, mut job: Job, accepted: Instant) -> Result<(), String> {
+fn run(app: &AppHandle, id: u64, mut job: Job, accepted: Instant) -> Result<Option<Work>, String> {
     let voice = app.state::<Controller>();
     loop {
         // Never hold the shortcut mutex during device I/O, network flush or UI events.
         let next = match job {
             Job::Start(press) => {
                 start(app, id, &press, accepted)?;
-                voice.0.lock().map_err(|e| e.to_string())?.session.started()
+                let mut c = voice.0.lock().map_err(|e| e.to_string())?;
+                c.ready_at = Some(Instant::now());
+                c.session.started()
             }
             Job::Stop(press) => {
                 let mut n = Notice::new(id, press.scene.clone(), "stopping");
                 n.elapsed_ms = elapsed(press.down);
                 n.send(app);
                 let result = crate::stop_capture(app.clone());
-                let follow_up = {
-                    let mut control = voice.0.lock().map_err(|e| e.to_string())?;
-                    if control.session.phase != Phase::Cancelling {
-                        result?;
-                    }
-                    control.session.stopped()
-                };
-                if follow_up.is_none() {
-                    let mut ready = Notice::new(id, press.scene, "ready");
-                    ready.elapsed_ms = elapsed(press.down);
-                    ready.send(app);
+                let mut c = voice.0.lock().map_err(|e| e.to_string())?;
+                if c.session.phase != Phase::Cancelling {
+                    result?;
                 }
-                follow_up
+                let next = c.session.stopped();
+                if next.is_none() {
+                    if !c.session.claim(id) {
+                        return Err("Session no longer available".into());
+                    }
+                    let duration = c
+                        .ready_at
+                        .take()
+                        .map(|at| {
+                            press
+                                .down
+                                .saturating_duration_since(at)
+                                .as_secs_f64()
+                                .round() as u32
+                        })
+                        .unwrap_or_default();
+                    return Ok(Some(Work {
+                        scene: press.scene,
+                        stopped: press.down,
+                        duration,
+                        defaults: c.defaults.clone(),
+                    }));
+                }
+                next
             }
             Job::Cancel => {
                 crate::discard_capture(app.clone())?;
@@ -360,7 +411,7 @@ fn run(app: &AppHandle, id: u64, mut job: Job, accepted: Instant) -> Result<(), 
         if let Some(work) = next {
             job = work;
         } else {
-            return Ok(());
+            return Ok(None);
         }
     }
 }

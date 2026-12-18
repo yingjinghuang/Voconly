@@ -561,6 +561,8 @@
     "modelNotInMemory": "Model not in memory",
     "modelNotLoaded": "{{name}} is not currently loaded in memory",
     "modelDownloading": "\"{{name}}\" is downloading, please try again later",
+    "historyWriteFailed": "Could not save this history entry",
+    "emptyPolish": "Polishing returned no text. Your original transcript was kept.",
     "recordingFailed": "Recording control failed",
     "recordingStartFailed": "Recording could not start"
   },
