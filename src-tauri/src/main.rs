@@ -2464,7 +2464,6 @@ fn main() {
         .plugin(tauri_plugin_keyhook::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(
@@ -2574,8 +2573,6 @@ fn main() {
             commands::llm::fetch_provider_models,
             commands::llm::check_provider_connection,
             commands::llm::codex_start_chatgpt_login,
-            commands::llm::codex_test_polishing,
-            commands::llm::compare_polish_sample,
             commands::llm::uai_list_models,
             // Provider model cache commands
             commands::llm::get_cached_provider_models,
@@ -2606,16 +2603,8 @@ fn main() {
             commands::dictionary::accept_dictionary_suggestion,
             commands::dictionary::ignore_dictionary_suggestion,
             // Updater commands
-            updater::get_app_version,
             updater::get_build_info,
-            updater::get_update_state,
-            updater::reset_remind_count,
-            updater::increment_remind_count,
-            updater::exit_app,
-            // Updater V2 commands
-            updater::check_for_updates_v2,
-            updater::download_and_install_update_v2,
-            updater::cancel_download_v2,
+            updater::check_for_updates,
             // File operations (unified API from lib)
             voconly::file_ops::read_text_file,
             voconly::file_ops::write_text_file,

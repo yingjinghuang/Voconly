@@ -32,21 +32,18 @@ import { addHistoryRecord, loadHistory, clearHistory, deleteHistoryRecord } from
 import { learnDictionaryCorrection } from './services/dictionary';
 import { checkModelExists } from './services/downloader';
 import { switchAsrModel } from './services/whisper';
-import { codexProblem, recordCodexResult } from './services/codexHealth';
 import { processTextForSceneWithProgress } from './services/llm';
 import { preinitAudioCapture, checkMicrophonePermission, requestMicrophonePermission } from './services/audio';
 import { createLogger } from './services/log';
 import { countWords, getSceneNameFromPromptType } from './utils/i18n';
-import { checkForUpdates, getUpdateState } from './services/updater';
-import UpdateDialog from './components/UpdateDialog';
+import { useReleaseCheck } from './services/updater';
+import ReleaseNotice from './components/ReleaseNotice';
 import PermissionModal from './components/PermissionModal';
 import AccessibilityBanner from './components/AccessibilityBanner';
 import DownloadErrorDialog from './components/DownloadErrorDialog';
 import DeliveryRecoveryBanner from './components/DeliveryRecoveryBanner';
 import { checkAccessibilityPermission, requestAccessibilityPermission, resetInputMonitoringPermission } from './services/permissions';
-import type { RemoteVersionInfo } from './types/updater';
 import { eventManager } from './services/eventManager';
-import { CODEX_RELEASES_URL } from './services/distribution';
 
 // 创建日志记录器
 const log = createLogger('App');
@@ -202,7 +199,7 @@ function sanitizeAsrApiError(error: string): string {
 }
 
 function App() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { showToast } = useToast();
   const [activeNav, setActiveNav] = useState('home');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('shortcut');
@@ -233,10 +230,7 @@ function App() {
   // Pending download model ID (used when user clicks download in shortcut trigger dialog)
   const [pendingDownloadModelId, setPendingDownloadModelId] = useState<string | null>(null);
 
-  // Update dialog state
-  const [hasUpdate, setHasUpdate] = useState(false);
-  const [showUpdateDialog, setShowUpdateDialog] = useState(false);
-  const [updateVersionInfo, setUpdateVersionInfo] = useState<RemoteVersionInfo | null>(null);
+  const release = useReleaseCheck(!!config && config.checkUpdates !== false);
   const [showConfigResetNotice, setShowConfigResetNotice] = useState(false);
 
   // Permission modal state
@@ -377,53 +371,6 @@ function App() {
       }
     }
   }, [config?.tutorialCompleted, permissionChecked, checkMicPermission, checkAccessibility, showConfigResetNotice, showToast, t]);
-
-  // Check for updates on startup
-  useEffect(() => {
-    const checkUpdatesOnStartup = async () => {
-      try {
-        // Delay 3 seconds to not block startup
-        await new Promise(resolve => setTimeout(resolve, 3000));
-
-        // The maintained fork always performs a lightweight release-metadata
-        // check because installation remains manual and safe. Upstream builds
-        // continue to honor the user's automatic-check preference.
-        const appConfig = await loadConfig();
-        if (!CODEX_RELEASES_URL && !appConfig.checkUpdates) {
-          return;
-        }
-
-        // Check remind limit
-        const state = await getUpdateState();
-        const today = new Date().toISOString().split('T')[0];
-        if (state.lastCheckDate === today && state.remindCountToday >= 3) {
-          return;
-        }
-
-        // Check for updates (传入当前语言选择下载源)
-        const result = await checkForUpdates(i18n.language);
-
-        if (result.hasUpdate && result.versionInfo) {
-          setUpdateVersionInfo(result.versionInfo);
-          setHasUpdate(true);
-        }
-
-        // If there's a pending downloaded update, mark as has update
-        if (state.downloadComplete && state.downloadedFile) {
-          const result = await checkForUpdates(i18n.language);
-          if (result.versionInfo) {
-            setUpdateVersionInfo(result.versionInfo);
-            setHasUpdate(true);
-          }
-        }
-      } catch (error) {
-        // Silent fail on startup check
-        log.error('Startup update check failed: ' + String(error));
-      }
-    };
-
-    checkUpdatesOnStartup();
-  }, []);
 
   // Check signature change on startup (macOS only)
   // Detects if app signature changed (ad-hoc signing), clears old permission entries
@@ -1376,17 +1323,6 @@ function App() {
 
       // 只有配置了 LLM 且未双击跳过才调用处理流程
       if (hasLlmProfile && !shouldSkipLlm) {
-        const codexModel = config?.globalModelConfig?.llm?.providerId === 'codex' ? llmModelId : undefined;
-        // Match the live Codex deadline in Rust. Count Unicode characters, including emoji.
-        const trackShortPolish = codexModel && !currentScene?.customPrompt?.trim()
-          && (currentScene?.promptType || 'lightPolish') === 'lightPolish'
-          && Array.from(recognizedText).length <= 300;
-        let polishStart: number | undefined;
-        const recordPolish = (success: boolean, error?: unknown) => {
-          if (!codexModel) return;
-          const elapsed = polishStart === undefined ? undefined : performance.now() - polishStart;
-          recordCodexResult({ model: codexModel, problem: success ? null : codexProblem(error) }, elapsed);
-        };
         try {
           // 获取提示词（前端合并逻辑）
           const defaultPresets = getDefaultPresets(t);
@@ -1421,12 +1357,10 @@ function App() {
 
           log.debug(`[LLM] Final prompt length: ${finalPrompt?.length || 0} chars`);
 
-          if (trackShortPolish) polishStart = performance.now();
           // Start inference without a UI round trip. Let the status update
           // finish before showing errors or dismissing the overlay.
           const response = await processTextForSceneWithProgress(scene.id, recognizedText, finalPrompt)
             .finally(() => polishingPanel);
-          recordPolish(response.success, response.error);
           if (response.success) {
             llmResult = { processed: true, text: response.text };
           } else {
@@ -1468,7 +1402,6 @@ function App() {
             }
           }
         } catch (error) {
-          recordPolish(false, error);
           log.error(`processTextForSceneWithProgress error: ${error}`);
           llmFailed = true;
 
@@ -1939,13 +1872,18 @@ function App() {
               {item.icon}
             </span>
             {t(item.labelKey)}
+            {item.id === 'home' && release.version && (
+              <span className="ml-auto rounded-md bg-emerald-100 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800">
+                {t('update.badge')}
+              </span>
+            )}
           </button>
         ))}
       </nav>
 
       {/* User Menu */}
       <div className="p-3 border-t border-gray-100">
-        <AboutMenu />
+        <AboutMenu onAbout={() => { setSettingsTab('about'); setActiveNav('settings'); }} />
       </div>
     </>
   );
@@ -1991,17 +1929,6 @@ function App() {
         >
           <LogoIcon className="w-5 h-5" />
           <span className="text-sm text-gray-700 font-medium ml-2">Voconly</span>
-          {/* Update indicator */}
-          {hasUpdate && (
-            <button
-              onClick={() => setShowUpdateDialog(true)}
-              className="flex items-center gap-1.5 px-2 py-1 ml-2 rounded-md bg-emerald-50 hover:bg-emerald-100 transition-colors cursor-pointer"
-              title={t('update.newVersionAvailable')}
-            >
-              <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-              <span className="text-xs text-emerald-600 font-medium">{t('update.newVersionBadge')}</span>
-            </button>
-          )}
         </div>
 
         {/* 导航 */}
@@ -2103,12 +2030,7 @@ function App() {
               />
             )}
             {activeNav === 'settings' && settingsTab === 'about' && (
-              <SettingsAbout
-                onUpdateAvailable={(versionInfo) => {
-                  setUpdateVersionInfo(versionInfo);
-                  setHasUpdate(true);
-                }}
-              />
+              <SettingsAbout release={release} />
             )}
             {activeNav === 'dictionary' && config && (
               <SettingsDictionary
@@ -2129,6 +2051,7 @@ function App() {
             )}
             {/* Keep HomePanelV2 always mounted to preserve state on tab switch */}
             <div className={activeNav === 'home' ? '' : 'hidden'}>
+              {release.version && <ReleaseNotice version={release.version} />}
               <HomePanelV2
                 scenes={config?.scenes || []}
                 globalModelConfig={config?.globalModelConfig}
@@ -2269,15 +2192,6 @@ function App() {
           text={deliveryRecovery.text}
           onCopy={() => { void copyDeliveryRecovery(); }}
           onDismiss={() => setDeliveryRecovery(null)}
-        />
-      )}
-
-      {/* Update Dialog */}
-      {showUpdateDialog && updateVersionInfo && (
-        <UpdateDialog
-          isOpen={showUpdateDialog}
-          onClose={() => setShowUpdateDialog(false)}
-          versionInfo={updateVersionInfo}
         />
       )}
 

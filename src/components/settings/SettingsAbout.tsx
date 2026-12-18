@@ -1,163 +1,68 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import UpdateDialog from '../UpdateDialog';
-import { checkForUpdates, getBuildInfo, getCurrentVersion, type BuildInfo } from '../../services/updater';
-import { CODEX_RELEASES_URL } from '../../services/distribution';
-import type { RemoteVersionInfo } from '../../types/updater';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { ArrowUpRight, RefreshCw } from 'lucide-react';
+import { getBuildInfo, type BuildInfo, type ReleaseCheck } from '../../services/updater';
+import { MAINTAINER, PROFILE_URL, REPOSITORY_URL, RELEASES_URL } from '../../services/distribution';
+import ReleaseNotice from '../ReleaseNotice';
 
-const APP_NAME = 'Voconly';
-
-// Logo Component
-const LogoIcon = ({ className = 'w-7 h-7' }: { className?: string }) => (
-  <img
-    src="/logo.png"
-    alt="Voconly"
-    className={className}
-    style={{ imageRendering: 'auto' }}
-  />
-);
-
-interface SettingsAboutProps {
-  /** Callback when update is available (to update title bar badge) */
-  onUpdateAvailable?: (versionInfo: RemoteVersionInfo) => void;
-}
-
-export default function SettingsAbout({ onUpdateAvailable }: SettingsAboutProps) {
-  const { t, i18n } = useTranslation();
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
-  const [showUpdateDialog, setShowUpdateDialog] = useState(false);
-  const [updateVersionInfo, setUpdateVersionInfo] = useState<RemoteVersionInfo | null>(null);
-  const [currentVersion, setCurrentVersion] = useState<string>('');
-  const [buildInfo, setBuildInfo] = useState<BuildInfo | null>(null);
-
-  // Fetch exact build identity on mount so CI/test installers cannot be
-  // confused with a public release that happens to share the same semver.
+export default function SettingsAbout({ release }: { release: ReleaseCheck }) {
+  const { t } = useTranslation();
+  const [build, setBuild] = useState<BuildInfo | null>(null);
+  const [failedLink, setFailedLink] = useState('');
+  const checking = release.status === 'checking';
   useEffect(() => {
-    getBuildInfo()
-      .then((info) => {
-        setBuildInfo(info);
-        setCurrentVersion(info.version);
-      })
-      .catch((err) => {
-        console.error('Failed to get build info:', err);
-        getCurrentVersion().then(setCurrentVersion).catch(() => setCurrentVersion('unknown'));
-      });
+    getBuildInfo().then(setBuild).catch(() => setBuild(null));
   }, []);
 
-  const handleCheckUpdate = async () => {
-    setCheckingUpdate(true);
-    setUpdateStatus(null);
-
-    try {
-      const version = await getCurrentVersion();
-      setCurrentVersion(version);
-
-      const result = await checkForUpdates(i18n.language);
-
-      if (result.hasUpdate && result.versionInfo) {
-        setUpdateVersionInfo(result.versionInfo);
-        setShowUpdateDialog(true);
-        onUpdateAvailable?.(result.versionInfo);
-      } else {
-        setUpdateStatus(t('settings.about.latestVersion'));
-      }
-    } catch (error) {
-      console.error('Check update failed:', error);
-      setUpdateStatus(t('settings.about.checkFailed'));
-    } finally {
-      setCheckingUpdate(false);
-    }
-  };
-
   return (
-    <div>
-      {/* App info */}
-      <div className="flex items-center gap-4 mb-6">
-        <LogoIcon className="w-12 h-12" />
+    <div className="mx-auto max-w-3xl space-y-6">
+      <div className="flex items-center gap-3">
+        <img src="/logo.png" width={46} height={46} alt="" />
         <div>
-          <h1 className="text-xl font-semibold text-gray-900">{CODEX_RELEASES_URL ? `${APP_NAME} · Extended` : APP_NAME}</h1>
-          <p className="text-sm text-gray-500 mt-1">{t('settings.about.subtitle')}</p>
+          <h1 className="text-xl font-semibold text-gray-900">Voconly · Personal</h1>
+          <p className="mt-1 text-sm text-gray-500">{t('settings.about.subtitle')}</p>
         </div>
       </div>
-
-      {/* Product description */}
-      <div className="mb-8 p-4 rounded-xl bg-gradient-to-br from-gray-50 to-gray-100/50 border border-gray-100">
-        <p className="text-sm text-gray-700 leading-relaxed">
-          <strong className="text-gray-900">Voconly</strong> {t('settings.about.productIntro')}
-        </p>
-        <p className="text-sm text-gray-600 leading-relaxed mt-3">
-          {t('settings.about.dataFlow')}
-        </p>
-        <p className="text-xs text-gray-500 mt-3 flex items-start gap-1.5">
-          <svg className="w-3.5 h-3.5 text-green-500 mt-0.5 shrink-0" fill="currentColor" viewBox="0 0 20 20">
-            <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-          </svg>
-          <span>{t('settings.about.privacyFlow')}</span>
-        </p>
-      </div>
-
-      {/* Update check */}
-      <div className="mb-8">
-        <h3 className="text-xs font-medium text-gray-400 mb-2">{t('settings.about.update')}</h3>
-        <div className="flex items-center justify-between p-3 rounded-xl border border-gray-100 bg-gray-50">
-          <div className="flex items-center">
-            <div className="w-8 h-8 bg-gray-100 rounded-lg flex items-center justify-center mr-3">
-              <svg className="w-4 h-4 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
-            </div>
-            <div>
-              <p className="font-semibold text-sm text-gray-900">{t('settings.about.currentVersion', { version: currentVersion || '...' })}</p>
-              {buildInfo && (
-                <p className="text-xs text-gray-500 mt-0.5">
-                  {t('settings.about.buildIdentity', { channel: buildInfo.channel, commit: buildInfo.commit })}
-                </p>
-              )}
-              {CODEX_RELEASES_URL && (
-                <p className="text-xs text-gray-500 mt-0.5">{t('settings.about.codexReleaseHint')}</p>
-              )}
-              {updateStatus && (
-                <p className="text-xs text-gray-500 mt-0.5">{updateStatus}</p>
-              )}
-            </div>
+      <section>
+        {release.version && <ReleaseNotice version={release.version} />}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
+          <div>
+            <p className="text-sm font-semibold text-gray-900">
+              {t('settings.about.currentVersion', { version: build?.version || '—' })}
+            </p>
+            {build && <p className="mt-1 text-xs text-gray-500">
+              {t('settings.about.buildIdentity', { channel: build.channel, commit: build.commit })}
+            </p>}
           </div>
-          <button
-            onClick={handleCheckUpdate}
-            disabled={checkingUpdate}
-            className={`px-3 py-1.5 bg-gray-900 text-white rounded-lg font-medium text-xs transition-colors
-              ${checkingUpdate ? 'opacity-50 cursor-not-allowed' : 'hover:bg-gray-800'}`}
-          >
-            {checkingUpdate ? (
-              <span className="flex items-center">
-                <svg className="animate-spin -ml-1 mr-1.5 h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                </svg>
-                {t('settings.about.checking')}
-              </span>
-            ) : (
-              t('settings.about.checkUpdate')
-            )}
+          <button type="button" onClick={release.check} disabled={checking}
+            className="flex items-center gap-2 rounded-lg bg-gray-900 px-3 py-2 text-xs font-medium text-white hover:bg-gray-800 disabled:opacity-50">
+            <RefreshCw size={14} className={checking ? 'animate-spin' : ''} aria-hidden="true" />
+            {t(checking ? 'settings.about.checking' : 'settings.about.checkUpdate')}
           </button>
         </div>
-      </div>
-
-      {/* License */}
-      <div className="pt-4 border-t border-gray-100">
-        <p className="text-center text-sm text-gray-400">
-          &copy; {new Date().getFullYear()} {APP_NAME}. MIT License.
+        <p role="status" className="mt-2 text-xs text-gray-500">
+          {release.status === 'failed' ? t('settings.about.checkFailed')
+            : release.status === 'complete' && !release.version ? t('settings.about.latestVersion')
+            : t('settings.about.codexReleaseHint')}
         </p>
-      </div>
-
-      {/* Update Dialog */}
-      {showUpdateDialog && updateVersionInfo && (
-        <UpdateDialog
-          isOpen={showUpdateDialog}
-          onClose={() => setShowUpdateDialog(false)}
-          versionInfo={updateVersionInfo}
-        />
-      )}
+      </section>
+      <section className="divide-y divide-gray-100 rounded-xl border border-gray-200 px-4">
+        {[
+          [t('about.maintainer'), '@' + MAINTAINER, PROFILE_URL],
+          [t('about.repository'), MAINTAINER + '/Voconly', REPOSITORY_URL],
+          [t('settings.about.update'), 'GitHub Releases', RELEASES_URL],
+        ].map(([label, name, url]) => (
+          <button key={url} type="button" onClick={() => openUrl(url).then(() => setFailedLink('')).catch(() => setFailedLink(url))}
+            className="flex w-full items-center gap-2 py-3 text-sm text-gray-700 hover:text-emerald-800">
+            <span className="mr-auto text-gray-500">{label}</span>
+            <span className="font-medium">{name}</span><ArrowUpRight size={15} aria-hidden="true" />
+          </button>
+        ))}
+      </section>
+      {failedLink && <p role="alert" className="select-text break-all text-xs">{t('update.openFailed')} {failedLink}</p>}
+      <p className="text-sm leading-relaxed text-gray-600">{t('settings.about.privacyFlow')}</p>
+      <p className="border-t border-gray-100 pt-4 text-xs text-gray-500">{t('about.credit')}</p>
     </div>
   );
 }

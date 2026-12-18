@@ -1,4 +1,4 @@
-# Voconly — local or API speech recognition, with optional Codex polishing
+# Voconly — local or API speech recognition, with optional Codex or API polishing
 
 This repository is a maintained fork of [xinkyle/Voconly](https://github.com/xinkyle/Voconly).
 It keeps Voconly's local-first voice typing workflow and extends it with a production path that supports both **local ASR** and **API ASR**, plus **Codex/ChatGPT-based text polishing**.
@@ -48,7 +48,7 @@ Major fork-specific improvements:
      - model: `gpt-transcribe`
 3. Optionally configure text polishing:
    - **Codex**: sign in with ChatGPT/Codex and use the Codex app-server integration.
-   - or select another local/cloud LLM provider.
+   - **u:ai API** on Windows: connect with University of Vienna credentials and choose a model. Other API providers are available in the expandable list.
 4. Configure a scene shortcut, press once to start dictation, and press again to finish.
 5. Double-press the stop shortcut when you want the raw transcript and want to skip LLM polishing.
 
@@ -83,22 +83,15 @@ current application
 
 The OpenAI API key used for API ASR and the ChatGPT/Codex login used for polishing are independent credentials.
 
-### Test Codex polishing
+### Pick a service
 
-In **AI Services → Codex**, select a model and choose **Test and save**. Voconly
-checks the ChatGPT login and model list, then asks that model to capitalize and
-punctuate a fixed sample. A failed test leaves the previous configuration in
-place. **Test only** displays the result and elapsed time without saving.
+In **AI Services**, click **Local Codex** or **u:ai API**. Once configured, select a card to switch. Use the pencil to edit the model. Connecting checks the account and lists models. Saving sends no sample dictation. Other API providers remain in the expandable list.
 
-For an existing setup, use **Home → Polishing → Test polishing**. The test
-has a 12-second timeout and uses a small amount of Codex allowance. It sends
-no dictation, audio or dictionary entries. It never types into the active app
-or adds the sample to history. Home shows the last result for that model in
-this session, including failures during voice typing.
+Voconly requests a text-only Codex context with a stable vocabulary order. This applies only to its temporary threads. Existing login and CLI settings stay unchanged.
 
-Normal dictation takes priority over a running test and sends no extra test
-request. The existing 45-second polishing timeout and raw-text fallback still
-apply if service availability changes after a successful test.
+### Windows updates
+
+Use **About** to see the maintainer, repository, build and downloads. By default, the app checks this fork’s GitHub Releases at startup and every six hours. A newer stable version with a complete Windows installer appears on Home. Open the release page and run the installer to upgrade. Automatic checks can be disabled in **Settings → System**.
 
 ## API diagnostics
 

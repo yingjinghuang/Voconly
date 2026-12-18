@@ -41,9 +41,6 @@
       "identifier": "fs:allow-mkdir",
       "allow": [{ "path": "$APPDATA/**" }, { "path": "$APPLOCALDATA/**" }]
     },
-    "updater:default",
-    "updater:allow-check",
-    "updater:allow-download-and-install",
     "dialog:allow-open",
     "dialog:allow-save",
     "dialog:allow-message",

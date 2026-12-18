@@ -64,7 +64,7 @@ export default function ProviderSelectModal({
 
   // Handle provider card click
   const handleProviderClick = (provider: ProviderWithConfig) => {
-    if (provider.meta.id !== 'codex' && provider.meta.id !== 'uai' && provider.instance?.enabled) {
+    if (provider.instance?.enabled && provider.instance.defaultModel) {
       // Already configured - select it
       onSelect(provider.meta.id, provider.instance);
     } else {

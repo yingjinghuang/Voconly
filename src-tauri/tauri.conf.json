@@ -18,7 +18,7 @@
   },
   "bundle": {
     "active": true,
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "targets": [
       "nsis",
       "dmg",
@@ -48,14 +48,6 @@
         ],
         "displayLanguageSelector": false
       }
-    }
-  },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQwMjY1MTJEN0MwMjZCNEYKUldSUGF3SjhMVkVtMEMxYmQwNGdqT0lmeEVGRFlOeWxlQWZiY28xaWZobzNpd1hkOTViVmtWRloK",
-      "endpoints": [
-        "https://github.com/yingjinghuang/Voconly/releases/latest/download/latest.json"
-      ]
     }
   }
 }

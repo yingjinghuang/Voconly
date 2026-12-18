@@ -5,13 +5,11 @@ import {
   checkProviderConnection,
   fetchProviderModels,
   startCodexChatgptLogin,
-  testCodexPolishing,
 } from '../services/llm';
-import { checkCodex, codexProblem, recordCodexResult, useCodexHealth, type CodexResult } from '../services/codexHealth';
+import { codexProblem } from '../services/codexHealth';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { createLogger } from '../services/log';
 import Select from './ui/Select';
-import CodexComparison from './CodexComparison';
 import UaiConfigModal from './UaiConfigModal';
 import type { UaiCredentials } from '../services/llm';
 
@@ -66,10 +64,6 @@ function StandardProviderConfigModal({
   );
   const [saving, setSaving] = useState(false);
   const [codexLoggingIn, setCodexLoggingIn] = useState(false);
-  const [probe, setProbe] = useState<CodexResult | null>(null);
-  const checking = useCodexHealth(state => isCodex && !!state.checking);
-  const lastResult = useCodexHealth(state => state.results.get(selectedModel));
-  const passed = probe !== null && probe === lastResult && probe.model === selectedModel && !probe.problem;
   const connectionInFlight = useRef(false);
   const mounted = useRef(true);
 
@@ -77,13 +71,6 @@ function StandardProviderConfigModal({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-
-  // A previous test, model selection or login must never authorize a later save.
-  useEffect(() => {
-    if (!passed) return;
-    const timer = window.setTimeout(() => setProbe(null), 60_000);
-    return () => window.clearTimeout(timer);
-  }, [passed, probe]);
 
   // API key validation error
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
@@ -188,7 +175,6 @@ function StandardProviderConfigModal({
     }
     const problem = codexProblem(error);
     setTestError(t(`codexCheck.errors.${problem}`));
-    if (selectedModel) recordCodexResult({ model: selectedModel, problem });
   };
 
   const showModels = (models: string[]) => {
@@ -199,9 +185,7 @@ function StandardProviderConfigModal({
     setTestResult('success');
     setAvailableModels(models);
     // Never quietly substitute another model when a saved one disappears.
-    if (isCodex && selectedModel && !models.includes(selectedModel)) {
-      recordCodexResult({ model: selectedModel, problem: 'model' });
-    } else if (!selectedModel && models[0]) {
+    if (!selectedModel && models[0]) {
       setSelectedModel(models[0]);
     }
   };
@@ -219,7 +203,6 @@ function StandardProviderConfigModal({
     }
 
     if (connectionInFlight.current || codexLoggingIn || saving) return;
-    setProbe(null);
     connectionInFlight.current = true;
     setTesting(true);
     setTestResult(null);
@@ -254,7 +237,6 @@ function StandardProviderConfigModal({
   // observes the authenticated account. No terminal interaction is required.
   const handleCodexLogin = async () => {
     if (connectionInFlight.current || codexLoggingIn || saving) return;
-    setProbe(null);
     setCodexLoggingIn(true);
     setTestResult(null);
     setTestError(null);
@@ -306,25 +288,11 @@ function StandardProviderConfigModal({
     await loadModelsFromProvider();
   };
 
-  const canTest = isCodex && testResult === 'success' && availableModels.includes(selectedModel)
-    && !testing && !checking && !codexLoggingIn && !saving;
-
-  const runProbe = async () => {
-    if (!canTest) return false;
-    setProbe(null);
-    const result = await checkCodex(selectedModel, testCodexPolishing);
-    if (!mounted.current || !result) return false;
-    setProbe(result);
-    return !result.problem;
-  };
+  const codexReady = testResult === 'success' && availableModels.includes(selectedModel)
+    && !testing && !codexLoggingIn;
 
   const handleSave = async () => {
-    if (!selectedModel || saving) return;
-    if (isCodex) {
-      if (!canTest) return;
-      if (!passed && !(await runProbe())) return;
-    }
-
+    if (!selectedModel || saving || (isCodex && !codexReady)) return;
     setSaving(true);
     try {
       const instance: LlmProviderInstance = {
@@ -504,7 +472,7 @@ function StandardProviderConfigModal({
                   {(isConfigured || isCodex) && (
                     <button
                       onClick={handleRefreshModels}
-                      disabled={testing || checking || saving}
+                      disabled={testing || saving}
                       className="text-xs text-gray-500 hover:text-gray-700 flex items-center gap-1"
                     >
                       <svg className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -518,8 +486,8 @@ function StandardProviderConfigModal({
                   <Select
                     value={selectedModel}
                     placeholder={t('provider.selectModel')}
-                    disabled={checking || saving}
-                    onChange={(value) => { setProbe(null); setSelectedModel(value); }}
+                    disabled={saving}
+                    onChange={setSelectedModel}
                     options={availableModels.map((model) => ({
                       id: model,
                       name: model,
@@ -533,31 +501,10 @@ function StandardProviderConfigModal({
               </div>
             )}
 
-            {isCodex && testResult === 'success' && (
-              <div className="space-y-2 text-xs leading-relaxed">
-                <p className="text-gray-500">{t('codexCheck.hint')}</p>
-                <div role="status" aria-live="polite">
-                  {selectedModel && !availableModels.includes(selectedModel) && (
-                    <span className="text-amber-700">{t('codexCheck.missing', { model: selectedModel })}</span>
-                  )}
-                  {checking && <span className="text-gray-600">{t('codexCheck.checking')}</span>}
-                  {passed && <span className="text-emerald-700">{t('codexCheck.passed', { ms: probe.elapsedMs })}</span>}
-                  {probe?.problem && (
-                    <span className="text-red-700">{t(`codexCheck.errors.${probe.problem}`)}</span>
-                  )}
-                </div>
-                {probe?.problem === 'login' && (
-                  <button type="button" className="font-medium underline" onClick={handleCodexLogin}>
-                    {t('provider.codexSignIn')}
-                  </button>
-                )}
-                {availableModels.includes(selectedModel) && (
-                  <CodexComparison key={selectedModel} selected={selectedModel} models={availableModels} disabled={!canTest} />
-                )}
-              </div>
+            {isCodex && testResult === 'success' && selectedModel && !availableModels.includes(selectedModel) && (
+              <p role="alert" className="text-sm text-amber-700">{t('codexCheck.missing', { model: selectedModel })}</p>
             )}
 
-            {/* Ollama 高级配置 */}
             {isOllama && testResult === 'success' && (
               <div className="pt-4 border-t border-gray-100">
                 {/* 标题栏 + 展开按钮 */}
@@ -653,19 +600,13 @@ function StandardProviderConfigModal({
                 {testing ? t('provider.connecting') : t('provider.connect')}
               </button>
             )}
-            {isCodex && testResult === 'success' && (
-              <button type="button" onClick={runProbe} disabled={!canTest}
-                className="text-sm font-medium text-gray-700 hover:text-gray-900 disabled:opacity-50">
-                {t(probe ? 'codexCheck.retry' : 'codexCheck.testOnly')}
-              </button>
-            )}
             {(testResult === 'success' || (!isCodex && !isApiKeyDirty && isConfigured)) && (
               <button
                 onClick={handleSave}
-                disabled={saving || !selectedModel || (isCodex && !canTest)}
+                disabled={saving || !selectedModel || (isCodex && !codexReady)}
                 className="px-4 py-2 bg-gray-900 text-white text-sm font-medium rounded-lg hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {t(saving ? 'common.saving' : isCodex && !passed ? 'codexCheck.testAndSave' : 'common.save')}
+                {t(saving ? 'common.saving' : 'common.save')}
               </button>
             )}
           </div>

@@ -1,4 +1,4 @@
-//! Shared policy for built-in light dictation and the fixed comparison.
+//! Shared policy for built-in light dictation.
 use serde_json::Value;
 use std::sync::LazyLock;
 

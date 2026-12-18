@@ -209,26 +209,12 @@ impl UaiProvider {
         models(&send(login.authorize(request)?).await?.0)
     }
 
-    pub(crate) async fn quality_sample(model: &str, instruction: &str, input: &str)
-        -> Result<(String, Option<String>, Value), String>
-    {
-        let start = Instant::now();
-        let result = Self::polish(input, model, instruction, 12).await;
-        log::info!(target: "voconly::uai_metrics",
-            "[u:ai] quality result={} elapsed_ms={} text_chars={}",
-            result.as_ref().err().map(String::as_str).unwrap_or("passed"),
-            start.elapsed().as_millis(), input.chars().count());
-        result.map(|(response, reported, headers_ms)| {
-            (response.text, reported, json!({"headers_ms": headers_ms, "total_tokens": response.tokens_used}))
-        })
-    }
-
     async fn polish(
         text: &str,
         model: &str,
         instruction: &str,
         timeout: u64,
-    ) -> Result<(LlmResponse, Option<String>, u64), String> {
+    ) -> Result<LlmResponse, String> {
         let started = Instant::now();
         let login = uai_vault::load()?;
         let request = client()?
@@ -239,7 +225,10 @@ impl UaiProvider {
         log::info!(target: "voconly::uai_metrics",
             "[u:ai] chat prepare_ms={}", started.elapsed().as_millis());
         let (body, headers_ms) = send(request).await?;
-        Ok((parse_chat(&body)?, reported_model(&body), headers_ms))
+        log::info!(target: "voconly::uai_metrics",
+            "[u:ai] chat headers_ms={} reported_model={}", headers_ms,
+            reported_model(&body).as_deref().unwrap_or("unknown"));
+        parse_chat(&body)
     }
 }
 
@@ -266,7 +255,7 @@ impl LlmProvider for UaiProvider {
         let model = config.provider.model.trim();
         let start = Instant::now();
         let result = Self::polish(text, model, &instruction, config.provider.timeout_secs)
-            .await.map(|(response, _, _)| response);
+            .await;
         let label = if model.len() <= 100
             && model
                 .bytes()

@@ -1,7 +1,5 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { openUrl } from '@tauri-apps/plugin-opener';
-import { CODEX_RELEASES_URL } from '../../services/distribution';
 import { enableAutostart, disableAutostart } from '../../services/autostart';
 import { getMicrophones, requestMicrophonePermission } from '../../services/audio';
 import { invoke } from '../../utils/tauri';
@@ -24,7 +22,7 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
   const { t, i18n } = useTranslation();
   const [autostartEnabled, setAutostartEnabled] = useState<boolean>(config.autoStart ?? true);
   const [minimizeToTray, setMinimizeToTray] = useState<boolean>(config.minimizeToTrayOnStartup ?? true);
-  const [checkUpdates, setCheckUpdates] = useState<boolean>(config.checkUpdates ?? false);
+  const [checkUpdates, setCheckUpdates] = useState<boolean>(config.checkUpdates ?? true);
   const [recordingSoundCues, setRecordingSoundCues] = useState<boolean>(config.recordingSoundCues ?? true);
   const [previewHeight, setPreviewHeight] = useState<PreviewHeight>(config.previewHeight ?? 'low');
   const [outputScript, setOutputScript] = useState<OutputScript>((config.outputScript as OutputScript) ?? 'zh-CN');
@@ -45,7 +43,7 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
   useEffect(() => {
     setAutostartEnabled(config.autoStart ?? true);
     setMinimizeToTray(config.minimizeToTrayOnStartup ?? true);
-    setCheckUpdates(config.checkUpdates ?? false);
+    setCheckUpdates(config.checkUpdates ?? true);
     setRecordingSoundCues(config.recordingSoundCues ?? true);
     setPreviewHeight(config.previewHeight ?? 'low');
     setSelectedMic(config.defaultMicrophone || '');
@@ -331,24 +329,6 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
         )}
 
         {/* Check updates setting */}
-        {CODEX_RELEASES_URL ? (
-          <div className="flex items-center justify-between gap-3 p-3 rounded-xl border border-gray-100 bg-gray-50">
-            <div>
-              <p className="font-semibold text-sm text-gray-900">{t('settings.about.update')}</p>
-              <p className="text-xs text-gray-500">{t('settings.about.codexReleaseHint')}</p>
-            </div>
-            <button
-              onClick={() => {
-                if (CODEX_RELEASES_URL) {
-                  openUrl(CODEX_RELEASES_URL).catch(err => log.error(`Failed to open releases: ${err}`));
-                }
-              }}
-              className="shrink-0 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800"
-            >
-              {t('settings.about.openReleases')}
-            </button>
-          </div>
-        ) : (
         <div className={`flex items-center justify-between p-3 rounded-xl border border-gray-100 transition-all duration-200 ${
           checkUpdates ? 'bg-gray-100' : 'bg-white hover:bg-gray-50'
         }`}>
@@ -364,6 +344,9 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
             </div>
           </div>
           <button
+            role="switch"
+            aria-label={t('settings.system.checkUpdates')}
+            aria-checked={checkUpdates}
             onClick={() => handleCheckUpdatesToggle(!checkUpdates)}
             className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-gray-700 focus:ring-offset-2 ${
               checkUpdates ? 'bg-gray-700' : 'bg-gray-200'
@@ -376,7 +359,6 @@ export default function SettingsSystem({ config, onSave }: SettingsSystemProps) 
             />
           </button>
         </div>
-        )}
 
         <MicrophoneStandby />
 

@@ -1,4 +1,4 @@
-# Voconly — 本地 / API 语音识别 + 可选 Codex 润色
+# Voconly — 本地 / API 语音识别 + 可选 Codex 或 API 润色
 
 本仓库是 [xinkyle/Voconly](https://github.com/xinkyle/Voconly) 的长期维护 fork。
 在保留 Voconly 本地优先语音输入能力的基础上，现在这一版已经形成了一套完整的正式链路：**本地 ASR 或 API ASR → 可选 Codex / 其他 LLM 润色 → 文字直接输入当前应用**。
@@ -48,7 +48,7 @@
      - 模型：`gpt-transcribe`
 3. 可选配置文字润色：
    - **Codex**：登录 ChatGPT/Codex，使用 Codex app-server。
-   - 或选择其他本地 / 云端 LLM Provider。
+   - **u:ai API**（Windows）使用维也纳大学的 Client ID 和 Client Secret 连接并选择模型。其他 API 服务在折叠菜单内。
 4. 为场景设置快捷键：按一次开始说话，再按一次结束。
 5. 如果只要原始转写、不需要 LLM 润色，可以双击结束快捷键。
 
@@ -82,6 +82,14 @@ Codex / ChatGPT 登录态（原始文字 → 润色文字）
 ```
 
 API ASR 使用的 OpenAI API Key，和 Codex 润色使用的 ChatGPT/Codex 登录，是两套独立凭据。
+
+### 切换润色服务
+
+在「AI 服务」中点击「本地 Codex」或「u:ai API」即可切换已配置的服务。点击铅笔修改模型。配置时检查登录并获取模型列表，保存时不发送测试文本。每次口述使用独立的临时会话。精简上下文只影响 Voconly 自己创建的 Codex 会话。
+
+## Windows 更新
+
+在「关于」中查看维护者、项目仓库、当前构建和下载地址。默认在启动后及每 6 小时检查一次本仓库的正式发布。新版本的完整安装包就绪后，主页显示「查看并下载」。打开发布页，下载并运行安装包即可升级。在「设置 → 系统」可关闭自动检查。
 
 ## API 异常诊断
 

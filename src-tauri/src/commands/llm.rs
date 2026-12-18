@@ -16,6 +16,47 @@ use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::mpsc;
 
+// Learning can reorder entries. Identical vocabulary should always produce
+// the same prefix, without including recency, usage counters or timestamps.
+fn with_vocabulary(prompt: String, dict: &crate::dictionary::UserDictionary) -> String {
+    if !dict.enabled || dict.entries.is_empty() {
+        return prompt;
+    }
+    let mut words: Vec<_> = dict.entries.iter().map(|entry| {
+        let mut aliases = entry.aliases.clone();
+        aliases.sort_unstable();
+        aliases.dedup();
+        if aliases.is_empty() {
+            entry.word.clone()
+        } else {
+            format!("{} (别名: {})", entry.word, aliases.join(", "))
+        }
+    }).collect();
+    words.sort_unstable();
+    words.dedup();
+    info!("[LLM] Injecting dictionary with {} entries", words.len());
+    format!("{}\n\n[用户词典 - 请确保以下词汇被正确识别和使用]\n{}", prompt, words.join("\n"))
+}
+
+#[test]
+fn vocabulary_is_stable_across_learning_order() {
+    use crate::dictionary::{DictionaryEntry, UserDictionary};
+    let mut dict = UserDictionary::default();
+    let term = DictionaryEntry {
+        word: "GeoData".into(),
+        aliases: vec!["Geo Data".into(), "GEO data".into()],
+    };
+    dict.entries = vec![term.clone(), DictionaryEntry { word: "Vienna".into(), aliases: vec![] }];
+    assert_eq!(with_vocabulary("Edit".into(), &dict), "Edit");
+    dict.enabled = true;
+    let before = with_vocabulary("Edit".into(), &dict);
+    dict.entries[0].aliases.reverse();
+    dict.entries.reverse();
+    dict.entries.push(term);
+    assert_eq!(with_vocabulary("Edit".into(), &dict), before);
+    assert!(before.contains("GeoData") && before.contains("Geo Data") && before.contains("Vienna"));
+}
+
 /// LLM 处理请求参数
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmProcessRequest {
@@ -357,7 +398,7 @@ async fn process_text_with_shared_config(
         "[LLM] Global LLM config: provider_id={}, model={}, max_tokens={}, temperature={}",
         llm_config.provider_id, llm_config.model, llm_config.max_tokens, llm_config.temperature
     );
-    debug!("[LLM] Scene prompt_type: {:?}, custom_prompt: {:?}", prompt_type, custom_prompt.as_ref().map(|p| p.chars().take(50).collect::<String>()));
+    debug!("[LLM] Scene prompt_type: {:?}, has_custom_prompt: {}", prompt_type, custom_prompt.is_some());
 
     // 获取 Provider 配置
     let (provider_meta, provider_instance) = {
@@ -429,33 +470,9 @@ async fn process_text_with_shared_config(
 
     // Decide before adding a vocabulary suffix. Never override an edited preset.
     let builtin_light = light_polish::is_builtin(&prompt_type, custom_prompt.as_deref(), &user_prompt);
-    // 注入用户词典到提示词
     let user_prompt = {
         let config = services.config.lock().unwrap();
-        let dict = &config.user_dictionary;
-
-        if dict.enabled && !dict.entries.is_empty() {
-            // 构建词典提示
-            let dict_words: Vec<String> = dict.entries.iter().map(|e| {
-                if e.aliases.is_empty() {
-                    e.word.clone()
-                } else {
-                    format!("{} (别名: {})", e.word, e.aliases.join(", "))
-                }
-            }).collect();
-
-            let dict_prompt = format!(
-                "\n\n[用户词典 - 请确保以下词汇被正确识别和使用]\n{}",
-                dict_words.join("\n")
-            );
-
-            info!("[LLM] Injecting dictionary with {} entries", dict.entries.len());
-
-            // 追加词典提示到用户提示词
-            format!("{}{}", user_prompt, dict_prompt)
-        } else {
-            user_prompt
-        }
+        with_vocabulary(user_prompt, &config.user_dictionary)
     };
 
     info!("[LLM] User prompt type: {}", if custom_prompt.is_some() { "custom" } else { &prompt_type });
@@ -592,7 +609,7 @@ pub async fn llm_process_text_for_scene_with_progress(
         "[LLM] Global LLM config: provider_id={}, model={}, max_tokens={}, temperature={}",
         llm_config.provider_id, llm_config.model, llm_config.max_tokens, llm_config.temperature
     );
-    debug!("[LLM] Scene prompt_type: {:?}, custom_prompt: {:?}", prompt_type, custom_prompt.as_ref().map(|p| p.chars().take(50).collect::<String>()));
+    debug!("[LLM] Scene prompt_type: {:?}, has_custom_prompt: {}", prompt_type, custom_prompt.is_some());
 
     // 获取 Provider 配置
     let (provider_meta, provider_instance) = {
@@ -664,33 +681,9 @@ pub async fn llm_process_text_for_scene_with_progress(
 
     // Decide before adding a vocabulary suffix. Never override an edited preset.
     let builtin_light = light_polish::is_builtin(&prompt_type, custom_prompt.as_deref(), &user_prompt);
-    // 注入用户词典到提示词
     let user_prompt = {
         let config = services.config.lock().unwrap();
-        let dict = &config.user_dictionary;
-
-        if dict.enabled && !dict.entries.is_empty() {
-            // 构建词典提示
-            let dict_words: Vec<String> = dict.entries.iter().map(|e| {
-                if e.aliases.is_empty() {
-                    e.word.clone()
-                } else {
-                    format!("{} (别名: {})", e.word, e.aliases.join(", "))
-                }
-            }).collect();
-
-            let dict_prompt = format!(
-                "\n\n[用户词典 - 请确保以下词汇被正确识别和使用]\n{}",
-                dict_words.join("\n")
-            );
-
-            info!("[LLM] Injecting dictionary with {} entries", dict.entries.len());
-
-            // 追加词典提示到用户提示词
-            format!("{}{}", user_prompt, dict_prompt)
-        } else {
-            user_prompt
-        }
+        with_vocabulary(user_prompt, &config.user_dictionary)
     };
 
     info!("[LLM] User prompt type: {}", if custom_prompt.is_some() { "custom" } else { &prompt_type });
@@ -975,64 +968,6 @@ pub fn save_llm_prompt_presets(
 pub async fn codex_start_chatgpt_login() -> Result<String, String> {
     info!("[Codex] Starting ChatGPT browser login");
     crate::llm::start_chatgpt_login().await
-}
-
-/// Test the selected model before saving, without touching user data or history.
-#[tauri::command]
-pub async fn codex_test_polishing(
-    model: String,
-    standard_context: Option<bool>,
-    paragraph: Option<bool>,
-) -> Result<u64, String> {
-    let start = Instant::now();
-    crate::llm::CodexProvider::test_polishing(
-        &model,
-        standard_context.unwrap_or(false),
-        paragraph.unwrap_or(false),
-    ).await?;
-    Ok(start.elapsed().as_millis() as u64)
-}
-
-// Both routes use the same built-in Chinese preset, without the user's
-// dictionary, recordings, history, custom prompts or a provider switch.
-#[tauri::command]
-pub async fn compare_polish_sample(
-    services: State<'_, AppServices>,
-    provider: String,
-    model: String,
-    sample: usize,
-) -> Result<serde_json::Value, String> {
-    let samples: serde_json::Value = serde_json::from_str(
-        include_str!("../../../src/services/polishSamples.json")
-    ).map_err(|_| "Invalid samples")?;
-    let text = samples[sample]["input"].as_str().ok_or("Unknown sample")?;
-    let prompt = crate::llm::light_polish::chinese();
-    if model.trim().is_empty() {
-        return Err("Model unavailable".into());
-    }
-    let (raw, reported, timing) = match provider.as_str() {
-        "codex" => crate::llm::CodexProvider::quality_sample(&model, text, prompt).await,
-        "uai" => {
-            let saved = {
-                let config = services.config.lock().map_err(|_| "uai_save")?;
-                config.llm_providers.get("uai").filter(|p| p.enabled)
-                    .and_then(|p| p.default_model.clone()).ok_or("uai_missing")?
-            };
-            if saved != model {
-                return Err("uai_models".into());
-            }
-            UaiProvider::quality_sample(&model, prompt, text).await
-        }
-        _ => Err("Invalid provider".into()),
-    }?;
-    let mut output = raw.clone();
-    let fixed = crate::llm::light_polish::restore_weekdays(text, &mut output);
-    info!(target: "voconly::edit_metrics",
-        "[Edit] preset=zh-light-v2 sample={} service={} weekday_fixes={}", sample + 1, provider, fixed);
-    Ok(serde_json::json!({
-        "output": output, "resolved": reported, "timing": timing, "fixed": fixed,
-        "raw": (fixed > 0).then_some(raw)
-    }))
 }
 
 // ============== Provider 管理命令 ==============

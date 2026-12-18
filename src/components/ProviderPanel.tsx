@@ -1,11 +1,10 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Check, GraduationCap, Pencil, SquareTerminal } from 'lucide-react';
 import type { ProviderWithConfig, GlobalModelConfig, AppConfig } from '../types';
-import { useCodexHealth } from '../services/codexHealth';
 import { getProviderList, saveProviderConfig } from '../services/llm';
 import { loadConfig, saveConfig } from '../services/config';
 import { createLogger } from '../services/log';
-import PolishComparison from './PolishComparison';
 import ProviderConfigModal from './ProviderConfigModal';
 import { useToast } from './ui/Toast';
 
@@ -44,87 +43,47 @@ interface CloudProviderCardProps {
   provider: ProviderWithConfig;
   isSelected: boolean;
   onSelect: () => void;
-  onConfigure: () => void;
   onEdit: () => void;
+  disabled: boolean;
   t: (key: string) => string;
 }
 
-function CloudProviderCard({ provider, isSelected, onSelect, onConfigure, onEdit, t }: CloudProviderCardProps) {
-  const isConfigured = provider.instance?.enabled ?? false;
+function CloudProviderCard({ provider, isSelected, onSelect, onEdit, disabled, t }: CloudProviderCardProps) {
+  const isConfigured = provider.instance?.enabled && !!provider.instance.defaultModel;
   const logoPath = getProviderLogo(provider.meta.id);
+  const title = provider.meta.id === 'codex' ? t('modelConfig.localCodex')
+    : provider.meta.id === 'uai' ? 'u:ai API' : provider.meta.label;
+
+  const Icon = provider.meta.id === 'codex' ? SquareTerminal
+    : provider.meta.id === 'uai' ? GraduationCap : null;
+  const subtitle = provider.instance?.defaultModel || (provider.meta.id === 'codex' ? t('modelConfig.chatgpt')
+    : provider.meta.id === 'uai' ? t('uai.university') : provider.meta.description);
 
   return (
-    <div
-      onClick={onSelect}
-      className={`group relative rounded-xl border transition-all duration-200 cursor-pointer ${
-        isSelected
-          ? 'border-gray-700 bg-gray-100'
-          : 'border-gray-200 bg-white hover:bg-gray-50 hover:border-gray-300'
-      }`}
-    >
-      <div className="px-3 py-1">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 flex-1 min-w-0 pr-6">
-            {logoPath ? (
-              <img
-                src={logoPath}
-                alt={provider.meta.label}
-                className="w-5 h-5 object-contain flex-shrink-0"
-              />
-            ) : (
-              <span className="w-5 h-5 flex items-center justify-center flex-shrink-0 text-base">
-                {provider.meta.icon}
-              </span>
-            )}
-            <div className="flex-1 min-w-0">
-              <h3 className="font-semibold text-sm text-gray-800 truncate">
-                {provider.meta.label}
-              </h3>
-              <p className="text-xs text-gray-500 mt-0.5 truncate">
-                {provider.meta.description}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex-shrink-0">
-            <div className="flex items-center gap-2">
-              {/* 选中状态显示勾选图标 */}
-              {isSelected && (
-                <svg className="w-4 h-4 text-gray-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-                </svg>
-              )}
-              {/* 已配置显示编辑按钮 */}
-              {isConfigured && (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onEdit();
-                  }}
-                  className="p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
-                  title={t('common.edit')}
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                  </svg>
-                </button>
-              )}
-              {/* 未配置显示配置按钮 */}
-              {!isConfigured && (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onConfigure();
-                  }}
-                  className="px-2 py-1 text-xs font-medium text-amber-600 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors"
-                >
-                  {t('models.setup')}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
+    <div className={`flex min-w-0 items-center rounded-xl border pr-2 transition-colors ${
+      isSelected ? 'border-gray-700 bg-gray-50' : 'border-gray-200 bg-white hover:bg-gray-50'
+    }`}>
+      <button type="button" onClick={onSelect} disabled={disabled} aria-pressed={isSelected}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-4 text-left disabled:opacity-60">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-gray-100 bg-white text-gray-700">
+          {Icon ? <Icon size={20} aria-hidden="true" /> : logoPath
+            ? <img src={logoPath} alt="" className="h-5 w-5 object-contain" />
+            : provider.meta.icon}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold text-gray-800">{title}</span>
+          <span title={subtitle} className="mt-0.5 block truncate text-xs text-gray-500">{subtitle}</span>
+        </span>
+        {isSelected && <Check size={17} className="shrink-0 text-emerald-700" aria-hidden="true" />}
+        {!isConfigured && <span className="shrink-0 text-xs font-medium text-gray-600">{t('models.setup')}</span>}
+      </button>
+      {isConfigured && (
+        <button type="button" onClick={onEdit} disabled={disabled} title={t('common.edit')}
+          aria-label={`${t('common.edit')} ${title}`}
+          className="rounded-lg p-2 text-gray-500 hover:bg-gray-100 hover:text-gray-900">
+          <Pencil size={15} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 }
@@ -139,7 +98,7 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
   const { showToast } = useToast();
   const [providers, setProviders] = useState<ProviderWithConfig[]>([]);
   const [globalModelConfig, setGlobalModelConfig] = useState<GlobalModelConfig | null>(null);
-  const uaiModel = providers.find(p => p.meta.id === 'uai' && p.instance?.enabled)?.instance?.defaultModel;
+  const [switching, setSwitching] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedProvider, setSelectedProvider] = useState<ProviderWithConfig | null>(null);
   const [showProviderModal, setShowProviderModal] = useState(false);
@@ -169,13 +128,14 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
   const handleProviderSelect = async (providerId: string) => {
     const provider = providers.find(p => p.meta.id === providerId);
 
-    // A saved Codex account and model list alone cannot verify a working turn.
-    if (providerId === 'codex' || providerId === 'uai' || !provider?.instance?.enabled) {
+    if (!provider?.instance?.enabled || !provider.instance.defaultModel) {
       handleProviderConfigure(providerId);
       return;
     }
 
-    // Provider is configured - set as active provider
+    if (switching || (globalModelConfig?.llm?.providerId === providerId
+      && globalModelConfig.llm.model === provider.instance.defaultModel && globalModelConfig.llm.enabled !== false)) return;
+    setSwitching(true);
     try {
       const config = await loadConfig();
       const model = provider?.instance?.defaultModel || '';
@@ -187,6 +147,7 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
           llm: {
             ...config.globalModelConfig.llm,
             providerId,
+            enabled: true,
             model,
           },
         },
@@ -207,6 +168,8 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
         type: 'error',
         title: t('common.error'),
       });
+    } finally {
+      setSwitching(false);
     }
   };
 
@@ -227,6 +190,20 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
     );
   }
 
+  const primary = providers.filter(p => p.meta.id === 'codex' || p.meta.id === 'uai');
+  const more = providers.filter(p => !primary.includes(p) && p.meta.id !== 'siliconflow');
+  const renderCard = (provider: ProviderWithConfig) => (
+    <CloudProviderCard
+      key={provider.meta.id}
+      provider={provider}
+      isSelected={globalModelConfig?.llm?.providerId === provider.meta.id && globalModelConfig.llm.enabled !== false && !!provider.instance?.enabled}
+      onSelect={() => handleProviderSelect(provider.meta.id)}
+      disabled={switching}
+      onEdit={() => handleProviderConfigure(provider.meta.id)}
+      t={t}
+    />
+  );
+
   return (
     <div className="min-h-[400px] space-y-6">
       {/* Page Header */}
@@ -237,23 +214,16 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
 
       {/* Provider List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        {/* Cloud providers (excluding siliconflow) */}
-        {providers
-          .filter((provider) => provider.meta.id !== 'siliconflow')
-          .map((provider) => (
-            <CloudProviderCard
-              key={provider.meta.id}
-              provider={provider}
-              isSelected={globalModelConfig?.llm?.providerId === provider.meta.id}
-              onSelect={() => handleProviderSelect(provider.meta.id)}
-              onConfigure={() => handleProviderConfigure(provider.meta.id)}
-              onEdit={() => handleProviderConfigure(provider.meta.id)}
-              t={t}
-            />
-          ))}
+        {primary.map(renderCard)}
       </div>
-
-      {uaiModel && <PolishComparison key={uaiModel} model={uaiModel} />}
+      {more.length > 0 && (
+        <details open={more.some(p => p.meta.id === globalModelConfig?.llm?.providerId)}>
+          <summary className="cursor-pointer text-sm text-gray-500 hover:text-gray-900">
+            {t('modelConfig.otherApis')}
+          </summary>
+          <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">{more.map(renderCard)}</div>
+        </details>
+      )}
 
       {/* Provider Config Modal */}
       {showProviderModal && selectedProvider && (
@@ -264,8 +234,6 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
             setSelectedProvider(null);
           }}
           onSave={async (providerId, instance, credentials) => {
-            const checkedMs = providerId === 'codex' && instance.defaultModel
-              ? useCodexHealth.getState().results.get(instance.defaultModel)?.elapsedMs : undefined;
             await saveProviderConfig(providerId, instance, credentials);
             const list = await getProviderList();
             setProviders(list);
@@ -280,6 +248,7 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
                 llm: {
                   ...config.globalModelConfig.llm,
                   providerId,
+                  enabled: true,
                   model: instance.defaultModel || '',
                 },
               },
@@ -292,8 +261,7 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
             showToast({
               type: 'success',
               title: t('modelConfig.providerSaved'),
-              description: checkedMs === undefined ? selectedProvider.meta.label
-                : t('codexCheck.passed', { ms: checkedMs }),
+              description: selectedProvider.meta.label,
             });
           }}
         />
