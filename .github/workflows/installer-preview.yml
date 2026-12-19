@@ -1,0 +1,47 @@
+name: Check setup surfaces
+on:
+  push:
+    branches: [design/voconly-setup-082]
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Simulate the reported 150 percent window in this disposable preview
+        run: |
+          $path='src-tauri/nsis/VoconlyUI.cpp'
+          $src=Get-Content -Raw $path
+          $line='int w=px(Width),h=px(Height);'
+          try {
+            $src.Replace($line, 'scale=1.5f; work.right=std::max(work.right,work.left+1128L); work.bottom=std::max(work.bottom,work.top+699L); '+$line) | Set-Content -NoNewline $path
+            ./src-tauri/nsis/build-ui.ps1
+          } finally { Set-Content -NoNewline -Path $path -Value $src }
+      - name: Build inert NSIS test wizard
+        working-directory: src-tauri/nsis
+        shell: pwsh
+        run: |
+          $path = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path $path)) { choco install nsis -y --no-progress }
+          & $path /V3 preview.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Render setup
+        run: ./release/codex/preview.ps1 -Version '0.8.2'
+      - name: Check production template with an inert payload
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force src-tauri/target/release
+          Copy-Item src-tauri/nsis/Preview.exe src-tauri/target/release/voconly-tauri.exe
+          New-Item -ItemType Directory -Force dist
+          npx --yes --package=@tauri-apps/cli@2.11.3 tauri bundle --bundles nsis --ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Exercise packaged wizard
+        run: ./release/codex/setup-smoke.ps1 -Version '0.8.2'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Voconly-Setup-Preview
+          path: setup-preview/*
+          retention-days: 7
