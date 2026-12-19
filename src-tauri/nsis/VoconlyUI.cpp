@@ -55,6 +55,8 @@ constexpr int Primary=8101, Browse=8102, Dismiss=8103, Minimize=8104,
               Check=8105, Secondary=8106, PathLabel=8107, Heading=8108,
               Version=8109, Description=8110, Location=8111, Progress=8112, BuildNumber=8113;
 constexpr UINT_PTR Timer=712;
+constexpr UINT RestoreFocus=WM_APP+71;
+constexpr int WizardButtons[]={IDOK,IDCANCEL,3 /* NSIS Back */};
 constexpr COLORREF Paper=RGB(251,252,252), Ink=RGB(19,36,39),
     Muted=RGB(83,102,105), Teal=RGB(0,104,89), Rust=RGB(161,54,49);
 constexpr float Pi=3.14159265359f;
@@ -228,7 +230,7 @@ void Surface::layout() {
         eyebrow=tr(L"READY",L"安装完成");
         title=tr(L"Voconly is ready",L"Voconly 已就绪");
         desc=tr(L"Press your shortcut once to start dictating and again to finish. Press Esc to cancel.",
-                L"按一次快捷键开始说话，再按一次结束。录音时按 Esc 可以取消。");
+                L"按一次快捷键开始录音，再按一次结束。\n录音时按 Esc 可取消。");
         action=tr(L"Open Voconly",L"打开 Voconly");
     } else if(mode==L"remove") {
         eyebrow=tr(L"UNINSTALL",L"卸载向导");
@@ -275,7 +277,7 @@ void Surface::layout() {
     if(!busy())add(Dismiss,tr(L"Close",L"关闭"),702,8,40,36,true);
     SetWindowPos(view,HWND_TOP,0,0,px(Width),px(Height),SWP_NOACTIVATE|SWP_SHOWWINDOW);
     RedrawWindow(view,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
-    if(!busy()) SetFocus(get(remove()?Dismiss:Primary));
+    SetFocus(get(busy()?Minimize:remove()?Dismiss:Primary));
 }
 
 void Surface::drawItem(const DRAWITEMSTRUCT &d) {
@@ -421,8 +423,42 @@ LRESULT CALLBACK mouseProc(HWND hwnd,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_P
     return DefSubclassProc(hwnd,m,wp,lp);
 }
 
+// NSIS re-shows and focuses its own buttons during page changes. Keep
+// their IDs and enabled state for the engine, but never let them paint
+// or enter the tab order while the custom surface owns navigation.
+LRESULT CALLBACK wizardButtonProc(HWND hwnd,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR){
+    if(m==WM_WINDOWPOSCHANGING) {
+        reinterpret_cast<WINDOWPOS*>(lp)->flags&=~SWP_SHOWWINDOW;
+    } else if(m==WM_STYLECHANGING && int(wp)==GWL_STYLE) {
+        reinterpret_cast<STYLESTRUCT*>(lp)->styleNew&=~(WS_VISIBLE|WS_TABSTOP);
+    } else if(m==WM_WINDOWPOSCHANGED && (GetWindowLongW(hwnd,GWL_STYLE)&WS_VISIBLE)) {
+        // Also cover SetWindowPos with SWP_NOSENDCHANGING.
+        ShowWindow(hwnd,SW_HIDE);
+    } else if(m==WM_SETFOCUS) {
+        PostMessageW(ui.view,RestoreFocus,WPARAM(hwnd),0);
+    } else if(m==WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd,wizardButtonProc,1);
+    }
+    return DefSubclassProc(hwnd,m,wp,lp);
+}
+
+void restoreWizardButtons(HWND host) {
+    for(int id:WizardButtons) {
+        HWND button=GetDlgItem(host,id);
+        DWORD_PTR original=0;
+        if(!GetWindowSubclass(button,wizardButtonProc,1,&original))continue;
+        RemoveWindowSubclass(button,wizardButtonProc,1);
+        if(original&WS_TABSTOP)SetWindowLongW(button,GWL_STYLE,GetWindowLongW(button,GWL_STYLE)|WS_TABSTOP);
+        if(id==IDCANCEL || (original&WS_VISIBLE))ShowWindow(button,SW_SHOWNA);
+    }
+}
+
 LRESULT CALLBACK surfaceProc(HWND hwnd,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR){
     switch(m){
+    case RestoreFocus:
+        if(GetFocus()==HWND(wp) && IsWindowVisible(hwnd))
+            SetFocus(ui.get(ui.busy()?Minimize:ui.remove()?Dismiss:Primary));
+        return 0;
     case WM_ERASEBKGND:return TRUE;
     case WM_PRINTCLIENT:
     case WM_PAINT:{
@@ -455,6 +491,8 @@ LRESULT CALLBACK surfaceProc(HWND hwnd,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD
             if(IsWindowEnabled(GetDlgItem(ui.host,IDCANCEL))&&!IsWindowEnabled(GetDlgItem(ui.host,IDOK))) {
                 KillTimer(hwnd,Timer);
                 ShowWindow(hwnd,SW_HIDE);
+                restoreWizardButtons(ui.host);
+                SetFocus(GetDlgItem(ui.host,IDCANCEL));
                 return 0;
             }
             InvalidateRect(ui.get(Progress),nullptr,FALSE);
@@ -490,7 +528,7 @@ void Surface::release() {
 }
 
 LRESULT CALLBACK hostProc(HWND hwnd,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR){
-    if(m==WM_DPICHANGED){
+    if(m==WM_DPICHANGED && (GetWindowLongW(ui.view,GWL_STYLE)&WS_VISIBLE)){
         LRESULT r=DefSubclassProc(hwnd,m,wp,lp);ui.fit();ui.layout();return r;
     }
     if(m==WM_CLOSE&&ui.done()){ui.command(Dismiss);return 0;}
@@ -519,6 +557,17 @@ bool attach(HWND parent){
         0,0,0,0,parent,(HMENU)8100,GetModuleHandleW(nullptr),nullptr);
     if(!ui.view||!SetWindowSubclass(ui.view,surfaceProc,1,0)||!SetWindowSubclass(parent,hostProc,1,0)){
         ui.release();return false;
+    }
+    for(int id:WizardButtons) {
+        HWND button=GetDlgItem(parent,id);
+        LONG original=GetWindowLongW(button,GWL_STYLE);
+        if(!button || !SetWindowSubclass(button,wizardButtonProc,1,DWORD_PTR(original))) {
+            restoreWizardButtons(parent);
+            RemoveWindowSubclass(parent,hostProc,1);
+            ui.release();return false;
+        }
+        ShowWindow(button,SW_HIDE);
+        SetWindowLongW(button,GWL_STYLE,original&~(WS_VISIBLE|WS_TABSTOP));
     }
     LONG style=GetWindowLongW(parent,GWL_STYLE);
     SetWindowLongW(parent,GWL_STYLE,(style&~(WS_CAPTION|WS_THICKFRAME|WS_MAXIMIZEBOX))|WS_POPUP|WS_MINIMIZEBOX|WS_CLIPCHILDREN);

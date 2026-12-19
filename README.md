@@ -54,7 +54,7 @@ Major fork-specific improvements:
 
 ### Windows setup and dictation
 
-Run the 0.8.1 installer over an existing installation. It offers an in-place update for older NSIS versions and a repair for the same version. Removal keeps personal data by default.
+Run the 0.8.2 installer over an existing installation. It offers an in-place update for older NSIS versions and a repair for the same version. Removal keeps personal data by default.
 
 ![Voconly setup on Windows](docs/setup-081-en.png)
 

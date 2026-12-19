@@ -23,6 +23,15 @@ public static class SetupWindow {
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr parent, int id);
+    [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr hwnd, int index);
+    public static void CheckNavigation(IntPtr hwnd) {
+        foreach (int id in new [] { 1, 2, 3 }) {
+            IntPtr button = GetDlgItem(hwnd,id);
+            if (button == IntPtr.Zero || IsWindowVisible(button) || (GetWindowLongW(button,-16) & 0x10000) != 0)
+                throw new InvalidOperationException("Expected hidden, non-tabbable NSIS navigation button " + id);
+        }
+    }
     public static bool Click(IntPtr hwnd,int id) {
         bool hit=false;
         EnumChildWindows(hwnd,(c,d)=>{if(IsWindowVisible(c)&&GetDlgCtrlID(c)==id) {hit=PostMessage(c,245,IntPtr.Zero,IntPtr.Zero);return false;}return true;},IntPtr.Zero);
@@ -43,6 +52,20 @@ public static class SetupWindow {
     }
 }
 '@
+function Save-VoconlyPage($window, $Page) {
+    [SetupWindow]::CheckNavigation($window)
+    $rect = [SetupWindow+Rect]::new()
+    if ([SetupWindow]::GetWindowRect($window,[ref]$rect)) {
+        $bitmap = [System.Drawing.Bitmap]::new(($rect.Right-$rect.Left),($rect.Bottom-$rect.Top))
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        $dc = $graphics.GetHdc()
+        try { $rendered = [SetupWindow]::PrintWindow($window,$dc,2) }
+        finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
+        if ($rendered) { $bitmap.Save((Join-Path $output.FullName "$Page.png"),[System.Drawing.Imaging.ImageFormat]::Png) }
+        $bitmap.Dispose()
+    }
+    if (!(Test-Path (Join-Path $output.FullName "$Page.png"))) { throw "No screenshot for $Page" }
+}
 function Test-VoconlyPage([string]$Page,[string]$Expected) {
     $proc = Start-Process -FilePath $exe.FullName -PassThru
     try {
@@ -56,17 +79,7 @@ function Test-VoconlyPage([string]$Page,[string]$Expected) {
             $labels = [SetupWindow]::Labels($window)
             if ($labels.Contains($Version) -and $labels -match $Expected -and $labels -match 'Minimize|最小化') {
                 Write-Host "Verified $Page page for version $Version"
-                $rect = [SetupWindow+Rect]::new()
-                if ([SetupWindow]::GetWindowRect($window,[ref]$rect)) {
-                    $bitmap = [System.Drawing.Bitmap]::new(($rect.Right-$rect.Left),($rect.Bottom-$rect.Top))
-                    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-                    $dc = $graphics.GetHdc()
-                    try { $rendered = [SetupWindow]::PrintWindow($window,$dc,2) }
-                    finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
-                    if ($rendered) { $bitmap.Save((Join-Path $output.FullName "$Page.png"),[System.Drawing.Imaging.ImageFormat]::Png) }
-                    $bitmap.Dispose()
-                }
-                if (!(Test-Path (Join-Path $output.FullName "$Page.png"))) { throw "No screenshot for $Page" }
+                Save-VoconlyPage $window $Page
                 return
             }
         } while ([DateTime]::UtcNow -lt $limit)
@@ -89,10 +102,10 @@ Test-VoconlyPage 'install' 'Change folder|更改安装位置'
 $fixture = $hive.CreateSubKey($key)
 try {
     $fixture.SetValue('DisplayName','Voconly')
-    $fixture.SetValue('DisplayVersion','0.8.0')
+    $fixture.SetValue('DisplayVersion','0.8.1')
     $fixture.SetValue('UninstallString','fixture-only')
     $fixture.Flush()
-    Test-VoconlyPage 'upgrade' '0\.8\.0'
+    Test-VoconlyPage 'upgrade' '0\.8\.1'
     $fixture.SetValue('DisplayVersion',$Version)
     $fixture.Flush()
     Test-VoconlyPage 'repair' 'Repair Voconly|修复 Voconly'
@@ -115,7 +128,10 @@ function Wait-VoconlyLabels($proc, $expected) {
         $window=$proc.MainWindowHandle
         if ($window -eq [IntPtr]::Zero) {continue}
         $labels=[SetupWindow]::Labels($window)
-        if ($labels -match $expected) {return $labels}
+        if ($labels -match $expected -and $labels -match 'Minimize|最小化') {
+            [SetupWindow]::CheckNavigation($window)
+            return $labels
+        }
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Timeout waiting for $expected. Visible labels $labels"
 }
@@ -129,6 +145,8 @@ try {
     if (!$labels.Contains($folder)) { throw "Unexpected target folder $labels" }
     Invoke-VoconlyControl $proc 8101
     $null = Wait-VoconlyLabels $proc 'Open Voconly|打开 Voconly'
+    Start-Sleep -Milliseconds 350
+    Save-VoconlyPage $proc.MainWindowHandle 'finish'
     Invoke-VoconlyControl $proc 8106
     if (!$proc.WaitForExit(8000) -or $proc.ExitCode -ne 0) {throw "Unexpected installer exit $($proc.ExitCode)"}
 } finally {
@@ -154,7 +172,7 @@ function Assert-VoconlyRetained {
 foreach ($mode in @('update','repair')) {
     if ($mode -eq 'update') {
         $current=$hive.OpenSubKey($key,$true)
-        $current.SetValue('DisplayVersion','0.8.0')
+        $current.SetValue('DisplayVersion','0.8.1')
         $current.Dispose()
         $expected='Update Voconly|更新 Voconly'
     } else { $expected='Repair Voconly|修复 Voconly' }
