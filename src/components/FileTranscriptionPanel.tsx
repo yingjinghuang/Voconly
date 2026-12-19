@@ -1,21 +1,21 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import FileUploadArea from './FileUploadArea';
 import type { FileTranscriptionRecord, AppConfig } from '../types';
-import { loadFileTranscriptionHistory, transcribeAudioFile, createFileTranscriptionRecord, deleteFileTranscription, clearFileTranscriptionHistory } from '../services/fileTranscription';
+import { type FileSummary, listFileTranscriptions, getFileTranscription, runFileJob, deleteFileTranscription, clearFileTranscriptionHistory } from '../services/fileTranscription';
 import { loadConfig } from '../services/config';
 import FileModelControls from './FileModelControls';
 import FileProcessingSelect from './FileProcessingSelect';
 import FileResultDialog from './FileResultDialog';
 import FileExportButton from './FileExportButton';
-import { processFileRecord } from '../services/fileAiWorkflow';
-import { processFileText } from '../services/llm';
+
+
 import { getPromptOptions, resolvePrompt } from '../utils/promptPresets';
 import type { DownloadProgress } from '../services/downloader';
 import type { Model } from '../types';
 import { getFullModelId } from '../types';
-import { saveFileTranscription } from '../services/fileTranscription';
+
 import { useToast } from './ui/Toast';
 
 type TabType = 'pending' | 'history';
@@ -42,7 +42,10 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
   const { t } = useTranslation();
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<TabType>('pending');
-  const [records, setRecords] = useState<FileTranscriptionRecord[]>([]);
+  const [records, setRecords] = useState<FileSummary[]>([]);
+  const [total, setTotal] = useState(0);
+  const [revision, refresh] = useState(0);
+  const [viewingRecord, setViewingRecord] = useState<FileTranscriptionRecord | null>(null);
   const [selectedFile, setSelectedFile] = useState<{ path: string; name: string; size: number; duration: number } | null>(null);
   const [status, setStatus] = useState<TranscriptionStatus>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +59,6 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
   const promptExists = promptOptions.some(option => option.id === promptId);
   const hasLlm = !!(config?.globalModelConfig.llm.providerId && config.globalModelConfig.llm.model);
   const canProcess = hasLlm && promptExists;
-  const viewingRecord = records.find(record => record.id === viewingId);
 
   useEffect(() => {
     try {
@@ -65,7 +67,7 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
     } catch { /* Keep session preferences if storage is unavailable. */ }
   }, [autoProcess, promptId]);
   const [currentPage, setCurrentPage] = useState(1);
-  const [deleteTarget, setDeleteTarget] = useState<FileTranscriptionRecord | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<FileSummary | null>(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   // 进度状态
@@ -75,27 +77,35 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
     percent: number;
   }>({ current: 0, total: 0, percent: 0 });
 
-  // 加载配置和历史记录
+  // A hidden panel may own a running task but never needs the file contents.
+  const history = activeTab === 'history';
+  const totalPages = Math.ceil(total / PAGE_SIZE);
   useEffect(() => {
-    loadFileTranscriptionHistory()
-      .then(setRecords)
-      .catch(err => console.error('Failed to load history:', err));
-  }, []);
+    if (!active) return;
+    let valid = true;
+    setRecords([]);
+    void listFileTranscriptions(history ? currentPage : 1, history ? PAGE_SIZE : 1)
+      .then(page => {
+        if (!valid) return;
+        setTotal(page.total);
+        setRecords(page.items);
+        setCurrentPage(p => Math.min(p, Math.max(1, Math.ceil(page.total / PAGE_SIZE))));
+      })
+      .catch(error => { if (valid) setError(String(error)); });
+    return () => { valid = false; };
+  }, [active, history, currentPage, revision]);
 
-  // 分页逻辑
-  const totalPages = Math.ceil(records.length / PAGE_SIZE);
-  const paginatedRecords = useMemo(() => {
-    const start = (currentPage - 1) * PAGE_SIZE;
-    const end = start + PAGE_SIZE;
-    return records.slice(start, end);
-  }, [records, currentPage]);
-
-  // 当总页数变化时，确保当前页码有效
   useEffect(() => {
-    if (currentPage > totalPages && totalPages > 0) {
-      setCurrentPage(totalPages);
-    }
-  }, [currentPage, totalPages]);
+    setViewingRecord(null);
+    if (!active || !viewingId) return;
+    let valid = true;
+    void getFileTranscription(viewingId).then(record => {
+      if (valid) setViewingRecord(record);
+    }).catch(error => {
+      if (valid) { setViewingId(null); setError(String(error)); }
+    });
+    return () => { valid = false; };
+  }, [active, viewingId, revision]);
 
   // Copy text to clipboard
   const handleCopy = async (text: string) => {
@@ -117,76 +127,53 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
     setProgress({ current: 0, total: 0, percent: 0 });
   };
 
-  const applyAi = async (record: FileTranscriptionRecord, latest: AppConfig) => {
-    const prompt = resolvePrompt(promptId, latest.llmPromptPresets, t);
-    if (!prompt) throw new Error(t('file.ai.missingPrompt'));
-    if (!latest.globalModelConfig.llm.providerId || !latest.globalModelConfig.llm.model) {
-      throw new Error(t('file.ai.notConfigured'));
-    }
-    setStatus('processing');
-    const updated = await processFileRecord(record, {
-      prompt, name: getPromptOptions(latest.llmPromptPresets, t).find(option => option.id === promptId)?.name || promptId,
-      model: latest.globalModelConfig.llm.model,
-    }, { process: processFileText, save: saveFileTranscription });
-    setRecords(previous => previous.map(item => item.id === updated.id ? updated : item));
-    if (updated.aiStatus === 'error') {
-      showToast({ type: 'warning', title: t('file.ai.failedPreserved'), description: updated.aiError?.startsWith('CONTEXT_TOO_LONG:') ? t('file.ai.tooLong') : updated.aiError });
-    } else {
-      showToast({ type: 'success', title: t('file.ai.completed') });
-    }
-  };
-
-  const handleProcessRecord = async (record: FileTranscriptionRecord) => {
-    if (running.current || modelBusy) return;
-    running.current = true;
-    setError(null);
-    setStatus('processing');
+  const copyRecord = async (id: string) => {
     try {
-      await applyAi(record, await loadConfig());
-      setStatus('completed');
-    } catch (err) {
-      setError(String(err));
-      setStatus('error');
-      showToast({ type: 'error', title: t('common.error'), description: String(err) });
-    } finally { running.current = false; }
+      const record = await getFileTranscription(id);
+      await handleCopy(record.processedText || record.transcriptText);
+    } catch (error) {
+      showToast({ type: 'error', title: t('common.error'), description: String(error) });
+    }
   };
 
-  const handleStartTranscription = async () => {
-    if (!selectedFile || running.current || modelBusy) return;
+  const startJob = async (existingId?: string) => {
+    if ((!existingId && !selectedFile) || running.current || modelBusy) return;
     running.current = true;
-    setStatus('transcribing');
+    setStatus(existingId ? 'processing' : 'transcribing');
     setError(null);
     setProgress({ current: 0, total: 0, percent: 0 });
-    let originalSaved = false;
     try {
       const latest = await loadConfig();
-      if (autoProcess && (!resolvePrompt(promptId, latest.llmPromptPresets, t) || !latest.globalModelConfig.llm.model || !latest.globalModelConfig.llm.providerId)) {
+      const prompt = resolvePrompt(promptId, latest.llmPromptPresets, t);
+      const shouldEdit = !!existingId || autoProcess;
+      if (shouldEdit && (!prompt || !latest.globalModelConfig.llm.model || !latest.globalModelConfig.llm.providerId)) {
         throw new Error(t('file.ai.checkSettings'));
       }
-      const result = await transcribeAudioFile(selectedFile.path, '__file_transcription__', undefined, {
-        fileSize: selectedFile.size, audioDuration: selectedFile.duration,
-        onProgress: (current, total, percent) => setProgress({ current, total, percent }),
-      });
-      const record = await createFileTranscriptionRecord(selectedFile.path, selectedFile.name, selectedFile.size,
-        result.text, result.duration, getFullModelId(latest.globalModelConfig.asrModel));
-      originalSaved = true;
-      setRecords(previous => [record, ...previous].slice(0, 100));
-      setViewingId(record.id);
-      setSelectedFile(null);
-      setCurrentPage(1);
-      if (autoProcess && result.text.trim()) {
-        await applyAi(record, await loadConfig());
+      const edit = shouldEdit && prompt ? {
+        prompt, name: getPromptOptions(latest.llmPromptPresets, t).find(option => option.id === promptId)?.name || promptId,
+      } : null;
+      const source = existingId || { ...selectedFile!, asrModelId: getFullModelId(latest.globalModelConfig.asrModel) };
+      const result = await runFileJob(source, edit, setProgress, () => setStatus('processing'));
+      if (!existingId) {
+        setSelectedFile(null);
+        setCurrentPage(1);
+        setViewingId(result.id);
+      }
+      if (result.error) {
+        showToast({ type: 'warning', title: t('file.ai.failedPreserved'),
+          description: result.error.startsWith('CONTEXT_TOO_LONG:') ? t('file.ai.tooLong') : result.error });
       } else {
-        showToast({ type: 'success', title: t('file.ai.transcribed') });
+        showToast({ type: 'success', title: t(result.edited ? 'file.ai.completed' : 'file.ai.transcribed') });
       }
       setStatus('completed');
     } catch (err) {
-      const message = `${originalSaved ? t('file.ai.failedPreserved') + ' ' : ''}${err instanceof Error ? err.message : String(err)}`;
+      const message = err instanceof Error ? err.message : String(err);
       setError(message);
       setStatus('error');
       showToast({ type: 'error', title: t('common.error'), description: message });
     } finally {
       running.current = false;
+      refresh(v => v + 1);
       setProgress({ current: 0, total: 0, percent: 0 });
     }
   };
@@ -289,7 +276,7 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
             <FileUploadArea
               onFileSelected={handleFileSelected}
               selectedFile={selectedFile}
-              onStartTranscription={handleStartTranscription}
+              onStartTranscription={() => void startJob()}
               isTranscribing={busy}
               disabled={!active || busy || !config}
               startLabel={autoProcess ? t('file.ai.startWithAi') : undefined}
@@ -313,7 +300,7 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
                       <FileExportButton record={records[0]} disabled={busy} />
                       <button
                         className="p-1 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded transition-colors"
-                        onClick={() => handleCopy(records[0].processedText || records[0].transcriptText)}
+                        onClick={() => void copyRecord(records[0].id)}
                         title={t('common.copy') || '复制'}
                       >
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -322,7 +309,7 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
                       </button>
                     </div>
                   </div>
-                  <p className="text-sm text-gray-500 mt-1 line-clamp-2">{(records[0].processedText || records[0].transcriptText).substring(0, 100)}...</p>
+                  <p className="text-sm text-gray-500 mt-1 line-clamp-2">{records[0].preview}...</p>
                 </div>
               </div>
             </div>
@@ -338,7 +325,7 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
         <div>
           {/* Header with clear button */}
           <div className="flex items-center justify-between mb-4">
-            <span className="text-sm text-gray-500">{t('memory.totalRecords', { count: records.length })}</span>
+            <span className="text-sm text-gray-500">{t('memory.totalRecords', { count: total })}</span>
             <button
               onClick={() => records.length > 0 && setShowClearConfirm(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-gray-600 hover:text-red-600 hover:bg-red-50 rounded-lg transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed"
@@ -359,13 +346,13 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
           ) : (
             <>
               <div className="space-y-2">
-                {paginatedRecords.map(record => (
+                {records.map(record => (
                   <div key={record.id} className="group bg-white rounded-xl p-3 border border-gray-200 hover:border-gray-300 hover:shadow-sm transition-all duration-200">
                     <div className="flex items-start gap-3">
                       {/* 文件名 */}
                       <div className="flex-1 min-w-0">
                         <p className="font-medium text-gray-900 truncate">{record.filename}</p>
-                        <p className="text-sm text-gray-500 mt-1 line-clamp-2">{(record.processedText || record.transcriptText).substring(0, 100)}...</p>
+                        <p className="text-sm text-gray-500 mt-1 line-clamp-2">{record.preview}...</p>
 
                         {/* Meta info */}
                         <div className="flex items-center justify-between mt-2">
@@ -384,14 +371,14 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
                             </span>
                           </div>
                           <div className="flex items-center gap-1">
-                          <span className="text-xs text-gray-500 mr-2">{record.aiStatus === 'error' ? t('file.ai.failed') : record.processedText ? t('file.ai.completed') : t('file.ai.original')}</span>
+                          <span className="text-xs text-gray-500 mr-2">{record.aiStatus === 'error' ? t('file.ai.failed') : record.hasEdit ? t('file.ai.completed') : t('file.ai.original')}</span>
                           <button className="px-2 py-1.5 text-xs rounded hover:bg-gray-100" onClick={() => setViewingId(record.id)}>{t('file.ai.view')}</button>
                           <FileExportButton record={record} disabled={busy} />
                           <button
                             className="p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded transition-colors"
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleCopy(record.processedText || record.transcriptText);
+                              void copyRecord(record.id);
                             }}
                             title={t('common.copy') || '复制'}
                           >
@@ -462,7 +449,7 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
                   </button>
 
                   <span className="ml-4 text-sm text-gray-500">
-                    {t('memory.totalRecords', { count: records.length })}
+                    {t('memory.totalRecords', { count: total })}
                   </span>
                 </div>
               )}
@@ -472,7 +459,7 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
       )}
 
       {active && viewingRecord && <FileResultDialog key={viewingRecord.id} record={viewingRecord} busy={busy} canProcess={canProcess && !!viewingRecord.transcriptText.trim()}
-        onClose={() => setViewingId(null)} onCopy={handleCopy} onProcess={() => handleProcessRecord(viewingRecord)} />}
+        onClose={() => setViewingId(null)} onCopy={handleCopy} onProcess={() => void startJob(viewingRecord.id)} />}
       {/* Delete Confirmation Modal */}
       {deleteTarget && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm">
@@ -498,7 +485,7 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
                   onClick={async () => {
                     if (deleteTarget) {
                       await deleteFileTranscription(deleteTarget.id);
-                      setRecords(prev => prev.filter(r => r.id !== deleteTarget.id));
+                      refresh(v => v + 1);
                       setDeleteTarget(null);
                     }
                   }}
@@ -537,7 +524,7 @@ export default function FileTranscriptionPanel({ active, config, onConfigChange,
                 <button
                   onClick={async () => {
                     await clearFileTranscriptionHistory();
-                    setRecords([]);
+                    refresh(v => v + 1);
                     setShowClearConfirm(false);
                     setCurrentPage(1);
                   }}

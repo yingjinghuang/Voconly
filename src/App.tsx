@@ -266,11 +266,15 @@ function App() {
   const [showPermissionRestartDialog, setShowPermissionRestartDialog] = useState(false);
 
   const [pendingDictations, setPendingDictations] = useState<PendingDictation[]>([]);
-  const [deliveryRecovery, setDeliveryRecovery] = useState<{
+  const [deliveryRecoveries, setDeliveryRecoveries] = useState<Array<{
     text: string;
     status: 'not_submitted' | 'uncertain';
     reason?: string | null;
-  } | null>(null);
+  }>>([]);
+  const deliveryRecovery = deliveryRecoveries[0];
+  const dismissDelivery = useCallback(() => {
+    setDeliveryRecoveries(items => items.filter(item => item !== deliveryRecovery));
+  }, [deliveryRecovery]);
 
   useEffect(() => {
     configRef.current = config;
@@ -1127,18 +1131,18 @@ function App() {
     log.info(`[Text delivery] status=${result.status}, method=${result.method}, reason=${result.reason || ''}`);
 
     if (result.status === 'confirmed' || result.status === 'submitted') {
-      setDeliveryRecovery(null);
       return;
     }
 
     if (result.reason?.includes('ACCESSIBILITY_DENIED')) return;
 
     if (result.status === 'not_submitted' || result.status === 'uncertain') {
-      setDeliveryRecovery({
+      const status = result.status;
+      setDeliveryRecoveries(items => [...items, {
         text,
-        status: result.status,
+        status,
         reason: result.reason,
-      });
+      }]);
       showToast({
         type: 'warning',
         title: t(result.status === 'uncertain' ? 'textInput.uncertain' : 'textInput.failed'),
@@ -1152,11 +1156,11 @@ function App() {
     try {
       await navigator.clipboard.writeText(deliveryRecovery.text);
       showToast({ type: 'success', title: t('textInput.copied') });
-      setDeliveryRecovery(null);
+      dismissDelivery();
     } catch (error) {
       log.error(`Failed to copy recovery text: ${error}`);
     }
-  }, [deliveryRecovery, showToast, t]);
+  }, [deliveryRecovery, dismissDelivery, showToast, t]);
 
   const runLegacyWorkflow = useCallback(async (scene: Scene, audioData?: { duration: number } | null) => {
     // Prevent duplicate workflow runs
@@ -1718,11 +1722,20 @@ function App() {
   const hiddenVoiceId = useRef(0);
   const native = useNativeVoice(config?.scenes, getDefaultPresets(t), async notice => {
     const { phase, sceneId, cueAt, id } = notice;
-    lastVoiceId.current = id;
+    if (phase === 'busy') {
+      showToast({ type: 'warning', title: t('toast.voiceQueueFull') });
+      return;
+    }
+    const older = id < lastVoiceId.current;
+    if (older && phase !== 'completed') {
+      if (phase === 'failed') reportVoiceError(notice.error || t('toast.recordingFailed'));
+      return;
+    }
+    if (!older) lastVoiceId.current = id;
     const scene = config?.scenes.find(s => s.id === sceneId) ??
       (currentSceneRef.current?.id === sceneId ? currentSceneRef.current : null);
     const name = scene ? getSceneDisplayName(scene, t, config?.llmPromptPresets?.customPresets) : '';
-    nativeActiveRef.current = phase === 'starting' || phase === 'stopping';
+    if (!older) nativeActiveRef.current = phase === 'starting' || phase === 'stopping';
     if (phase === 'starting') {
       currentSceneRef.current = scene;
       isSegmentTranscribeActiveRef.current = true;
@@ -1755,10 +1768,12 @@ function App() {
       });
       return;
     }
-    isSegmentTranscribeActiveRef.current = false;
-    currentSceneRef.current = null;
-    streamingTextRef.current = '';
-    recordingDurationRef.current = 0;
+    if (!older) {
+      isSegmentTranscribeActiveRef.current = false;
+      currentSceneRef.current = null;
+      streamingTextRef.current = '';
+      recordingDurationRef.current = 0;
+    }
     if (phase === 'inserting') {
       hiddenVoiceId.current = id;
       await hideFloatPanelStatus('voice-inserting');
@@ -1766,6 +1781,7 @@ function App() {
     }
     if (phase === 'completed') {
       const result = await invoke<VoiceReceipt | null>('take_voice_result', { id });
+      if (!result) return;
       const current = lastVoiceId.current === id;
       if (result?.kind === 'delivered') {
         const { record, delivery, unsaved, learned, warning } = result;
@@ -1776,13 +1792,16 @@ function App() {
           showToast({ type: 'warning', title: t('toast.historyWriteFailed') });
         }
         if (learned) void loadConfig().then(setConfig).catch(error => log.warn(String(error)));
-        if (!current) return;
         reportTextDelivery(delivery, record?.content ?? unsaved ?? '');
         if (warning) {
           const error = warning.startsWith('uai_')
             ? t('uai.errors.' + warning, { defaultValue: t('uai.errors.uai_response') })
             : warning.startsWith('CONTEXT_TOO_LONG:') ? 'CONTEXT_TOO_LONG'
             : warning === 'empty_response' ? t('toast.emptyPolish') : warning;
+          if (!current) {
+            showToast({ type: 'warning', title: error });
+            return;
+          }
           await emitTo<LlmErrorPayload>('float-panel', 'llm-error', {
             error, originalTextOutput: delivery.status === 'confirmed' || delivery.status === 'submitted',
           });
@@ -2288,7 +2307,7 @@ function App() {
         <DeliveryRecoveryBanner
           text={deliveryRecovery.text}
           onCopy={() => { void copyDeliveryRecovery(); }}
-          onDismiss={() => setDeliveryRecovery(null)}
+          onDismiss={dismissDelivery}
         />
       )}
 

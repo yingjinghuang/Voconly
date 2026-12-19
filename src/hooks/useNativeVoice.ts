@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Scene, UserPromptPresets } from '../types';
 
-const order = { starting: 1, stopping: 2, processing: 3, polishing: 4, inserting: 5, completed: 6, cancelled: 6, failed: 6 };
+const order = { busy: 0, starting: 1, stopping: 2, processing: 3, polishing: 4, inserting: 5, completed: 6, cancelled: 6, failed: 6 };
 export type VoiceNotice = {
   id: number;
   phase: keyof typeof order;
@@ -41,10 +41,19 @@ export function useNativeVoice(
 
     async function receive(notice: VoiceNotice) {
       const { id, phase } = notice;
+      if (disposed) return;
       const rank = order[phase];
-      if (disposed || id < last.current.id || (id === last.current.id && rank <= last.current.rank)) return;
-      last.current = { id, rank };
-      setRecording(phase === 'starting' || phase === 'stopping');
+      const older = id < last.current.id;
+      // A newer recording owns the overlay, but older receipts still need
+      // acknowledgement, including manual recovery and unsaved content.
+      if (phase !== 'busy') {
+        if (older && phase !== 'completed' && phase !== 'failed') return;
+        if (id === last.current.id && rank <= last.current.rank) return;
+        if (!older) {
+          last.current = { id, rank };
+          setRecording(phase === 'starting' || phase === 'stopping');
+        }
+      }
       try {
         await callbacks.current.onNotice(notice);
       } catch (error) {
@@ -69,10 +78,10 @@ export function useNativeVoice(
       });
       if (disposed) return unlisten();
       detach = unlisten;
-      const snapshot = await invoke<VoiceNotice | null>('voice_snapshot');
+      const snapshot = await invoke<VoiceNotice[]>('voice_snapshot');
       if (disposed) return;
       attached = true;
-      if (snapshot) void receive(snapshot);
+      for (const notice of snapshot) void receive(notice);
       for (const notice of buffered) void receive(notice);
       setMode('native');
     }

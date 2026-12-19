@@ -563,6 +563,7 @@
     "modelDownloading": "\"{{name}}\" is downloading, please try again later",
     "historyWriteFailed": "Could not save this history entry",
     "emptyPolish": "Polishing returned no text. Your original transcript was kept.",
+    "voiceQueueFull": "Dictation queue full. Please wait for a result and press the shortcut again.",
     "recordingFailed": "Recording control failed",
     "recordingStartFailed": "Recording could not start"
   },

@@ -1262,12 +1262,9 @@ pub async fn transcribe_audio_streaming(
             let previous_context: Option<String> = if all_text.is_empty() {
                 None
             } else {
-                let total = all_text.chars().count();
-                Some(if total <= 300 {
-                    all_text.clone()
-                } else {
-                    all_text.chars().skip(total - 300).collect()
-                })
+                // Find the last context boundary without scanning the entire file again.
+                let start = all_text.char_indices().rev().nth(299).map_or(0, |(i, _)| i);
+                Some(all_text[start..].to_owned())
             };
 
             let raw_text = tokio::task::spawn_blocking(move || {

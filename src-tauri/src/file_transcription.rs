@@ -64,18 +64,29 @@ fn init_file_db_schema(conn: &Connection) -> Result<(), String> {
 
     // Existing installations keep their original rows. Add nullable fields only once.
     let columns = {
-        let mut stmt = conn.prepare("PRAGMA table_info(file_transcriptions)")
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(file_transcriptions)")
             .map_err(|e| e.to_string())?;
-        let result = stmt.query_map([], |row| row.get::<_, String>(1))
+        let result = stmt
+            .query_map([], |row| row.get::<_, String>(1))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         result
     };
-    for column in ["processed_text", "ai_status", "ai_error", "ai_model_id", "ai_prompt_name"] {
+    for column in [
+        "processed_text",
+        "ai_status",
+        "ai_error",
+        "ai_model_id",
+        "ai_prompt_name",
+    ] {
         if !columns.iter().any(|name| name == column) {
-            conn.execute(&format!("ALTER TABLE file_transcriptions ADD COLUMN {} TEXT", column), [])
-                .map_err(|e| format!("Failed to migrate file transcription schema: {}", e))?;
+            conn.execute(
+                &format!("ALTER TABLE file_transcriptions ADD COLUMN {} TEXT", column),
+                [],
+            )
+            .map_err(|e| format!("Failed to migrate file transcription schema: {}", e))?;
         }
     }
 
@@ -83,27 +94,74 @@ fn init_file_db_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// 加载文件转录历史记录
-#[tauri::command]
-pub fn load_file_transcription_history() -> Result<Vec<FileTranscriptionRecord>, String> {
-    let conn = get_file_db_connection()?;
-    load_records(&conn)
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    id: String,
+    filename: String,
+    duration: u32,
+    word_count: u32,
+    ai_status: Option<String>,
+    has_edit: bool,
+    preview: String,
 }
 
-fn load_records(conn: &Connection) -> Result<Vec<FileTranscriptionRecord>, String> {
+#[derive(Serialize)]
+pub struct Page {
+    total: u64,
+    items: Vec<Summary>,
+}
+
+fn page_from(conn: &Connection, page: u32, size: u32) -> Result<Page, String> {
+    let size = size.clamp(1, 10);
+    let offset = u64::from(page.saturating_sub(1)) * u64::from(size);
+    let total = conn
+        .query_row("SELECT count(*) FROM file_transcriptions", [], |row| {
+            row.get(0)
+        })
+        .map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, filename, file_path, file_size, duration, transcript_text,
-                    word_count, timestamp, asr_model_id, processed_text,
-                    ai_status, ai_error, ai_model_id, ai_prompt_name
-             FROM file_transcriptions
-             ORDER BY timestamp DESC
-             LIMIT 100"
+            "SELECT id, filename, duration, word_count, ai_status,
+                coalesce(processed_text, '') != '',
+                substr(coalesce(nullif(processed_text,''), transcript_text),1,100)
+         FROM file_transcriptions ORDER BY timestamp DESC, rowid DESC
+         LIMIT ?1 OFFSET ?2",
         )
-        .map_err(|e| format!("Failed to prepare statement: {}", e))?;
+        .map_err(|e| e.to_string())?;
+    let items = stmt
+        .query_map(params![size, offset], |row| {
+            Ok(Summary {
+                id: row.get(0)?,
+                filename: row.get(1)?,
+                duration: row.get(2)?,
+                word_count: row.get(3)?,
+                ai_status: row.get(4)?,
+                has_edit: row.get(5)?,
+                preview: row.get(6)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(Page { total, items })
+}
 
-    let records = stmt
-        .query_map([], |row| {
+#[tauri::command]
+pub async fn list_file_transcriptions(page: u32, size: u32) -> Result<Page, String> {
+    tauri::async_runtime::spawn_blocking(move || page_from(&get_file_db_connection()?, page, size))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn detail(conn: &Connection, id: &str) -> Result<FileTranscriptionRecord, String> {
+    conn.query_row(
+        "SELECT id, filename, file_path, file_size, duration, transcript_text,
+                word_count, timestamp, asr_model_id, processed_text,
+                ai_status, ai_error, ai_model_id, ai_prompt_name
+         FROM file_transcriptions WHERE id=?1",
+        [id],
+        |row| {
             Ok(FileTranscriptionRecord {
                 id: row.get(0)?,
                 filename: row.get(1)?,
@@ -120,19 +178,27 @@ fn load_records(conn: &Connection) -> Result<Vec<FileTranscriptionRecord>, Strin
                 ai_model_id: row.get(12)?,
                 ai_prompt_name: row.get(13)?,
             })
-        })
-        .map_err(|e| format!("Failed to query records: {}", e))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed to collect records: {}", e))?;
+        },
+    )
+    .map_err(|e| e.to_string())
+}
 
-    Ok(records)
+#[tauri::command]
+pub async fn get_file_transcription(id: String) -> Result<FileTranscriptionRecord, String> {
+    tauri::async_runtime::spawn_blocking(move || detail(&get_file_db_connection()?, &id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 保存文件转录记录
 #[tauri::command]
 pub fn save_file_transcription(record: FileTranscriptionRecord) -> Result<(), String> {
+    persist_file_transcription(&record)
+}
+
+pub fn persist_file_transcription(record: &FileTranscriptionRecord) -> Result<(), String> {
     let conn = get_file_db_connection()?;
-    save_record(&conn, &record)
+    save_record(&conn, record)
 }
 
 fn save_record(conn: &Connection, record: &FileTranscriptionRecord) -> Result<(), String> {
@@ -173,11 +239,8 @@ fn save_record(conn: &Connection, record: &FileTranscriptionRecord) -> Result<()
 pub fn delete_file_transcription(id: String) -> Result<(), String> {
     let conn = get_file_db_connection()?;
 
-    conn.execute(
-        "DELETE FROM file_transcriptions WHERE id = ?1",
-        params![id],
-    )
-    .map_err(|e| format!("Failed to delete record: {}", e))?;
+    conn.execute("DELETE FROM file_transcriptions WHERE id = ?1", params![id])
+        .map_err(|e| format!("Failed to delete record: {}", e))?;
 
     info!("File transcription deleted: {}", id);
     Ok(())
@@ -210,7 +273,7 @@ mod tests {
             INSERT INTO file_transcriptions VALUES ('legacy', 'test.wav', NULL, 10, 3, '原文', 2, 1, 'asr');").unwrap();
         init_file_db_schema(&conn).unwrap();
         init_file_db_schema(&conn).unwrap(); // migration is idempotent
-        let mut record = load_records(&conn).unwrap().remove(0);
+        let mut record = detail(&conn, "legacy").unwrap();
         assert_eq!(record.transcript_text, "原文");
         assert!(record.processed_text.is_none());
         record.processed_text = Some("润色结果".to_string());
@@ -218,25 +281,57 @@ mod tests {
         record.ai_model_id = Some("provider/model".to_string());
         record.ai_prompt_name = Some("lightPolish".to_string());
         save_record(&conn, &record).unwrap();
-        let records = load_records(&conn).unwrap();
-        assert_eq!(records.len(), 1);
+        let records = [detail(&conn, "legacy").unwrap()];
+        assert_eq!(page_from(&conn, 1, 10).unwrap().total, 1);
         assert_eq!(records[0].processed_text.as_deref(), Some("润色结果"));
         assert_eq!(records[0].transcript_text, "原文");
         record.ai_status = Some("error".to_string());
         record.ai_error = Some("CONTEXT_TOO_LONG:100:20".to_string());
         save_record(&conn, &record).unwrap();
-        let failed = load_records(&conn).unwrap().remove(0);
+        let failed = detail(&conn, "legacy").unwrap();
         assert_eq!(failed.processed_text.as_deref(), Some("润色结果"));
         assert_eq!(failed.ai_error.as_deref(), Some("CONTEXT_TOO_LONG:100:20"));
         assert_eq!(failed.ai_prompt_name.as_deref(), Some("lightPolish"));
     }
 
     #[test]
+    fn list_bounds_unicode_previews_and_keeps_complete_details() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_file_db_schema(&conn).unwrap();
+        let original = "原稿".repeat(10_000);
+        let edited = "润色🦀".repeat(10_000);
+        for id in 1..=103 {
+            conn.execute("INSERT INTO file_transcriptions
+                (id,filename,file_size,duration,transcript_text,word_count,timestamp,asr_model_id,processed_text)
+                VALUES (?1,'file.wav',1,1,?2,10,?3,'asr',?4)",params![id.to_string(),original,id,edited]).unwrap();
+        }
+        let first = page_from(&conn, 1, 100).unwrap();
+        assert_eq!(first.total, 103);
+        assert_eq!(first.items.len(), 10);
+        assert_eq!(first.items[0].id, "103");
+        assert_eq!(
+            first.items[0].preview,
+            edited.chars().take(100).collect::<String>()
+        );
+        assert!(serde_json::to_vec(&first).unwrap().len() < 6000);
+        let last = page_from(&conn, 11, 10).unwrap();
+        assert_eq!(last.items.len(), 3);
+        assert_eq!(last.items[2].id, "1");
+        let saved = detail(&conn, "1").unwrap();
+        assert_eq!(saved.transcript_text, original);
+        assert_eq!(saved.processed_text, Some(edited));
+        assert!(detail(&conn, "404").is_err());
+    }
+
+    #[test]
     fn old_frontend_records_deserialize_with_optional_ai_fields() {
-        let record: FileTranscriptionRecord = serde_json::from_str(r#"{
+        let record: FileTranscriptionRecord = serde_json::from_str(
+            r#"{
             "id":"old", "filename":"a.wav", "fileSize":1, "duration":1,
             "transcriptText":"original", "wordCount":8, "timestamp":1,
-            "asrModelId":"asr" }"#).unwrap();
+            "asrModelId":"asr" }"#,
+        )
+        .unwrap();
         assert!(record.ai_status.is_none());
         assert!(record.processed_text.is_none());
     }

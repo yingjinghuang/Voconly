@@ -1,6 +1,9 @@
 //! Native control of Windows dictation. The hook only matches configured
 //! shortcuts and admits a transition. All audio and IPC work runs elsewhere.
+mod metrics;
+mod queue;
 mod session;
+use std::collections::VecDeque;
 mod shortcuts;
 mod workflow;
 use workflow::{Receipt, Work};
@@ -22,7 +25,25 @@ struct Control {
     armed: bool,
     defaults: crate::llm::UserPromptPresets,
     ready_at: Option<Instant>,
-    completed: Option<(Notice, Receipt)>,
+    jobs: queue::Fifo<Work>,
+    latest: Option<Notice>,
+    completed: VecDeque<(Notice, Receipt)>,
+}
+
+impl Control {
+    fn toggle(&mut self, press: Press) -> Option<Job> {
+        if self.session.phase == Phase::Idle && (self.jobs.full() || self.completed.len() >= 32) {
+            return Some(Job::Busy);
+        }
+        self.session.toggle(press)
+    }
+}
+
+pub(crate) fn latest_session(app: &AppHandle, id: u64) -> bool {
+    app.state::<Controller>()
+        .0
+        .lock()
+        .is_ok_and(|c| c.session.id == id)
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -99,36 +120,36 @@ pub fn configure_voice_shortcuts(
 // Reloading the WebView can only observe native processing. No delivery
 // permission, transcript, credential or audio is broadcast to other windows.
 #[tauri::command]
-pub fn voice_snapshot(app: AppHandle) -> Option<Notice> {
+pub fn voice_snapshot(app: AppHandle) -> Vec<Notice> {
     let voice = app.state::<Controller>();
-    let control = voice.0.lock().ok()?;
-    let s = &control.session;
-    let phase = match s.phase {
-        Phase::Starting | Phase::Recording => "starting",
-        Phase::Stopping => "stopping",
-        Phase::Ready | Phase::Delivering => "processing",
-        Phase::Idle => {
-            return control
-                .completed
-                .as_ref()
-                .filter(|(n, _)| n.id == s.id)
-                .map(|(n, _)| n.clone())
-        }
-        Phase::Cancelling => return None,
+    let Ok(control) = voice.0.lock() else {
+        return vec![];
     };
-    let mut n = Notice::new(s.id, s.scene.clone(), phase);
-    n.elapsed_ms = s.stopped.map(elapsed).unwrap_or_default();
-    Some(n)
+    let s = &control.session;
+    let mut result = Vec::new();
+    let phase = match s.phase {
+        Phase::Starting | Phase::Recording => Some("starting"),
+        Phase::Stopping => Some("stopping"),
+        Phase::Ready | Phase::Delivering => Some("processing"),
+        _ => None,
+    };
+    if let Some(phase) = phase {
+        let mut n = Notice::new(s.id, s.scene.clone(), phase);
+        n.elapsed_ms = s.stopped.map(elapsed).unwrap_or_default();
+        result.push(n);
+    } else if let Some(n) = control.latest.as_ref().filter(|n| n.id == s.id) {
+        result.push(n.clone());
+    }
+    result.extend(control.completed.iter().map(|(n, _)| n.clone()));
+    result
 }
 
 #[tauri::command]
 pub fn take_voice_result(app: AppHandle, id: u64) -> Option<Receipt> {
     let voice = app.state::<Controller>();
     let mut c = voice.0.lock().ok()?;
-    if c.completed.as_ref()?.0.id != id {
-        return None;
-    }
-    c.completed.take().map(|(_, result)| result)
+    let index = c.completed.iter().position(|(n, _)| n.id == id)?;
+    c.completed.remove(index).map(|(_, result)| result)
 }
 
 fn elapsed(at: Instant) -> u64 {
@@ -147,9 +168,7 @@ fn on_key(app: &AppHandle, key: &str, down: bool) -> bool {
     } else {
         (
             decision.block,
-            decision
-                .press
-                .and_then(|press| control.session.toggle(press)),
+            decision.press.and_then(|press| control.toggle(press)),
         )
     };
     let id = control.session.id;
@@ -165,7 +184,7 @@ fn on_key(app: &AppHandle, key: &str, down: bool) -> bool {
             let Some(press) = c.keys.expire(Instant::now()) else {
                 return;
             };
-            let job = c.session.toggle(press);
+            let job = c.toggle(press);
             let id = c.session.id;
             drop(c);
             if let Some(job) = job {
@@ -187,7 +206,7 @@ pub fn tray_toggle(app: &AppHandle, scene: &str) {
     if !c.armed {
         return;
     }
-    let job = c.session.toggle(Press {
+    let job = c.toggle(Press {
         scene: scene.into(),
         down: Instant::now(),
     });
@@ -209,31 +228,22 @@ fn dispatch(app: &AppHandle, id: u64, job: Job) {
             .and_then(|r| r);
         let result = match result {
             Ok(Some(work)) => {
-                let scene = work.scene.clone();
-                let mut status = Notice::new(id, scene.clone(), "processing");
+                let mut status = Notice::new(id, work.scene.clone(), "processing");
                 status.cue_at = Some(chrono::Utc::now().timestamp_millis());
-                status.send(&app);
-                // Catch a panicking provider at the task boundary so a future
-                // recording is never blocked by an abandoned session.
-                let task = tauri::async_runtime::spawn(workflow::execute(app.clone(), id, work));
-                match task.await.map_err(|e| e.to_string()).and_then(|r| r) {
-                    Ok(receipt) => {
-                        let notice = Notice::new(id, scene, "completed");
-                        {
-                            let voice = app.state::<Controller>();
-                            let Ok(mut c) = voice.0.lock() else {
-                                return;
-                            };
-                            if !c.session.finish(id) {
-                                return;
-                            }
-                            c.completed = Some((notice.clone(), receipt));
-                        }
-                        notice.send(&app);
-                        Ok(())
+                let first = {
+                    let voice = app.state::<Controller>();
+                    let Ok(mut c) = voice.0.lock() else { return };
+                    if !c.session.finish(id) {
+                        return;
                     }
-                    Err(e) => Err(e),
+                    c.latest = Some(Notice::new(id, work.scene.clone(), "processing"));
+                    c.jobs.push(id, work)
+                };
+                status.send(&app);
+                if let Some(first) = first {
+                    drain(&app, first).await;
                 }
+                Ok(())
             }
             Ok(None) => Ok(()),
             Err(e) => Err(e),
@@ -255,6 +265,37 @@ fn dispatch(app: &AppHandle, id: u64, job: Job) {
             notice.send(&app);
         }
     });
+}
+
+async fn drain(app: &AppHandle, first: (u64, Work)) {
+    let mut next = Some(first);
+    while let Some((id, work)) = next {
+        let scene = work.scene.clone();
+        let task = tauri::async_runtime::spawn(workflow::execute(app.clone(), id, work));
+        let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+        let notice = {
+            let voice = app.state::<Controller>();
+            let Ok(mut c) = voice.0.lock() else { return };
+            next = c.jobs.finish(id);
+            if c.latest.as_ref().is_some_and(|n| n.id == id) {
+                c.latest = None;
+            }
+            match result {
+                Ok(receipt) => {
+                    let n = Notice::new(id, scene, "completed");
+                    c.completed.push_back((n.clone(), receipt));
+                    n
+                }
+                Err(error) => {
+                    log::warn!("[Voice] Delivery {id} failed: {error}");
+                    let mut n = Notice::new(id, scene, "failed");
+                    n.error = Some(error);
+                    n
+                }
+            }
+        };
+        notice.send(app);
+    }
 }
 
 fn start(app: &AppHandle, id: u64, press: &Press, accepted: Instant) -> Result<(), String> {
@@ -304,7 +345,7 @@ fn start(app: &AppHandle, id: u64, press: &Press, accepted: Instant) -> Result<(
             started,
             cue && attempt == 0,
         ) {
-            Ok(warm) => {
+            Ok((warm_codex, reused)) => {
                 let ready = Instant::now();
                 let times = [
                     (
@@ -329,8 +370,17 @@ fn start(app: &AppHandle, id: u64, press: &Press, accepted: Instant) -> Result<(
                         duration.as_millis() as u64,
                     );
                 }
+                metrics::observe(
+                    id,
+                    if reused {
+                        "warm_key_to_ready_ms"
+                    } else {
+                        "cold_key_to_ready_ms"
+                    },
+                    elapsed(press.down),
+                );
                 log::info!(target:"voconly::mic_metrics","[Mic] controller=rust session={} attempts={} target_ms={} key_to_ready_ms={}",id,attempt+1,target_ms,elapsed(press.down));
-                if warm && voice.0.lock().is_ok_and(|c| c.session.retry_allowed()) {
+                if warm_codex && voice.0.lock().is_ok_and(|c| c.session.retry_allowed()) {
                     tauri::async_runtime::spawn(async {
                         crate::llm::CodexProvider::prepare_for_dictation("recording");
                     });
@@ -356,6 +406,10 @@ fn run(app: &AppHandle, id: u64, mut job: Job, accepted: Instant) -> Result<Opti
     loop {
         // Never hold the shortcut mutex during device I/O, network flush or UI events.
         let next = match job {
+            Job::Busy => {
+                Notice::new(id, String::new(), "busy").send(app);
+                return Ok(None);
+            }
             Job::Start(press) => {
                 start(app, id, &press, accepted)?;
                 let mut c = voice.0.lock().map_err(|e| e.to_string())?;
@@ -387,12 +441,10 @@ fn run(app: &AppHandle, id: u64, mut job: Job, accepted: Instant) -> Result<Opti
                                 .round() as u32
                         })
                         .unwrap_or_default();
-                    return Ok(Some(Work {
-                        scene: press.scene,
-                        stopped: press.down,
-                        duration,
-                        defaults: c.defaults.clone(),
-                    }));
+                    let defaults = c.defaults.clone();
+                    drop(c);
+                    return workflow::freeze(app, id, press.scene, press.down, duration, &defaults)
+                        .map(Some);
                 }
                 next
             }

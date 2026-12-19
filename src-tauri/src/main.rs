@@ -56,6 +56,7 @@ mod presets;
 mod text_input;
 mod updater;
 mod voice;
+mod file_jobs;
 mod utils; // Crash report module for enhanced crash tracking
 
 use config::{config_exists, get_model_storage_path, load_config, save_config, AppConfig, AppServices};
@@ -509,19 +510,22 @@ async fn simulate_input(app: AppHandle, text: String) -> Result<text_input::Inpu
 
 #[cfg(windows)]
 async fn insert_windows_text(app: AppHandle, text: String, require_original: bool) -> Result<text_input::InputOutcome, String> {
-    use text_input::{InputOutcome, InputStatus, windows::InputTarget};
-    let start = Instant::now();
-    info!("[simulate_input] START chars={}", text.chars().count());
-
-    // Prefer the target captured at recording start. This is deliberately
-    // fail-closed: insert_text() verifies that the target is still unchanged,
-    // so a user-initiated app/editor switch never receives the old dictation.
     let saved_target = app
         .state::<AppState>()
         .recording_input_target
         .lock()
         .map_err(|error| error.to_string())?
         .take();
+    insert_for_target(app, text, saved_target, require_original, None).await
+}
+
+#[cfg(windows)]
+async fn insert_for_target(
+    app: AppHandle, text: String, saved_target: Option<text_input::windows::InputTarget>,
+    require_original: bool, session: Option<u64>,
+) -> Result<text_input::InputOutcome, String> {
+    use text_input::{InputOutcome, InputStatus, windows::InputTarget};
+    let start = Instant::now();
     let target = match saved_target {
         Some(target) => {
             info!("[simulate_input] Using recording-start input target");
@@ -557,7 +561,7 @@ async fn insert_windows_text(app: AppHandle, text: String, require_original: boo
                         && result.config.user_dictionary.auto_learn
                 })
                 .unwrap_or(false);
-            if auto_learn_enabled {
+            if auto_learn_enabled && session.is_none_or(|id| voice::latest_session(&app, id)) {
                 text_input::windows::start_correction_watch(app.clone(), target, text.clone());
             } else {
                 info!("[correction_watch] Auto-learning disabled; correction watch not started");
@@ -1585,7 +1589,7 @@ async fn rapid_recording(app: AppHandle, enabled: Option<bool>) -> Result<&'stat
 async fn start_vad_recording(app: AppHandle, scene_id: String, start_cue: Option<bool>) -> Result<(), String> {
     voice::require_legacy()?;
     let started = Instant::now();
-    let warm_codex = tauri::async_runtime::spawn_blocking(move || {
+    let (warm_codex, _) = tauri::async_runtime::spawn_blocking(move || {
         start_capture(app, scene_id, started, start_cue.unwrap_or(false))
     }).await.map_err(|e| e.to_string())??;
     if warm_codex {
@@ -1594,7 +1598,7 @@ async fn start_vad_recording(app: AppHandle, scene_id: String, start_cue: Option
     Ok(())
 }
 
-fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cue: bool) -> Result<bool, String> {
+fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cue: bool) -> Result<(bool, bool), String> {
 
     #[cfg(windows)]
     {
@@ -1603,7 +1607,7 @@ fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cu
         // that bypass preparation still get a safe fallback capture here.
         let state = app.state::<AppState>();
         if let Ok(mut target) = state.recording_input_target.lock() {
-            if target.is_none() {
+            if target.is_none() && !voice::native_voice_enabled() {
                 *target = text_input::windows::InputTarget::capture().ok();
                 if target.is_some() {
                     info!("[InputTarget] Fallback-captured editor target at recording start");
@@ -1648,6 +1652,7 @@ fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cu
     // Keep the whole open/configure/start sequence inside a Result-producing scope.
     // If any step fails, the capture is force-closed and discarded so the next
     // shortcut press gets a fresh worker instead of reusing a poisoned session.
+    let mut reused_stream = false;
     let start_result: Result<(), String> = (|| {
         let capture = match capture_guard.as_mut() {
             Some(c) => c,
@@ -1673,6 +1678,7 @@ fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cu
         let reused = capture
             .open()
             .map_err(|e| format!("Failed to open microphone: {}", e))?;
+        reused_stream = reused;
         let open_ms = open_start.elapsed().as_millis() as u64;
         info!("[TIMING] [Main] 调用 capture.open() 后 - elapsed: {}ms (open耗时: {}ms)", start_time.elapsed().as_millis(), open_start.elapsed().as_millis());
         update_recording_diagnostic(
@@ -1759,7 +1765,7 @@ fn start_capture(app: AppHandle, scene_id: String, start_time: Instant, start_cu
         start_time.elapsed().as_millis(),
         streaming_enabled
     );
-    Ok(warm_codex)
+    Ok((warm_codex, reused_stream))
 }
 
 /// Set streaming transcription mode
@@ -2146,6 +2152,10 @@ async fn get_preview_text(app: AppHandle) -> Result<String, String> {
 /// 清空预览文字（取消录音时调用）
 #[tauri::command]
 async fn clear_preview_text(app: AppHandle) -> Result<(), String> {
+    clear_capture_preview(app)
+}
+
+fn clear_capture_preview(app: AppHandle) -> Result<(), String> {
     info!("[Preview] Clearing preview text...");
     let state = app.state::<AppState>();
 
@@ -2649,7 +2659,9 @@ fn main() {
             voconly::file_ops::get_full_path,
             voconly::file_ops::get_app_root,
             // File transcription commands
-            voconly::file_transcription::load_file_transcription_history,
+            file_jobs::run_file_job,
+            voconly::file_transcription::list_file_transcriptions,
+            voconly::file_transcription::get_file_transcription,
             voconly::file_transcription::save_file_transcription,
             voconly::file_transcription::delete_file_transcription,
             voconly::file_transcription::clear_file_transcription_history,

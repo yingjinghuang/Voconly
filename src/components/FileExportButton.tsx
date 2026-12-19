@@ -2,12 +2,13 @@ import { useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { FileTranscriptionRecord } from '../types';
+import { getFileTranscription, type FileSummary } from '../services/fileTranscription';
 import { exportFileRecord, getExportContent } from '../services/fileExport';
 import type { ExportFormat } from '../services/fileExport';
 import { useToast } from './ui/Toast';
 
 export default function FileExportButton({ record, disabled = false, contentType }: {
-  record: FileTranscriptionRecord;
+  record: FileTranscriptionRecord | FileSummary;
   disabled?: boolean;
   contentType?: 'original' | 'ai'; // 指定导出内容类型，不传则使用默认逻辑
 }) {
@@ -18,14 +19,17 @@ export default function FileExportButton({ record, disabled = false, contentType
   const inFlight = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const titleId = useId();
-  const content = getExportContent(record, contentType);
+  const content = 'preview' in record
+    ? { text: record.preview, source: record.hasEdit ? (record.aiStatus === 'error' ? 'previousAi' : 'ai') : 'original' }
+    : getExportContent(record, contentType);
   const close = () => { if (!inFlight.current) { setOpen(false); trigger.current?.focus(); } };
   const handleExport = async (format: ExportFormat) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setSaving(true);
     try {
-      const path = await exportFileRecord(record, format, contentType);
+      const full = 'preview' in record ? await getFileTranscription(record.id) : record;
+      const path = await exportFileRecord(full, format, contentType);
       if (path) {
         setOpen(false);
         trigger.current?.focus();

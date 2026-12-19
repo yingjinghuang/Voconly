@@ -298,7 +298,8 @@ pub async fn llm_process_text_for_scene(
     text: String,
     prompt: Option<String>,
 ) -> Result<LlmResponse, String> {
-    process_text_with_shared_config(services, llm_performance, Some(scene_id), text, prompt).await
+    let snapshot = services.config.lock().map_err(|e| e.to_string())?.clone();
+    process_text_with_shared_config(&snapshot, llm_performance, Some(scene_id), text, prompt).await
 }
 
 /// File processing uses shared providers and presets without requiring a realtime scene.
@@ -310,12 +311,22 @@ pub async fn llm_process_file_text(
     text: String,
     prompt: String,
 ) -> Result<LlmResponse, String> {
+    let snapshot = services.config.lock().map_err(|e| e.to_string())?.clone();
+    process_file(&snapshot, llm_performance, text, prompt).await
+}
+
+pub(crate) async fn process_file(
+    snapshot: &crate::config::AppConfig,
+    llm_performance: State<'_, LlmPerformanceState>,
+    text: String,
+    prompt: String,
+) -> Result<LlmResponse, String> {
     if prompt.trim().is_empty() {
         return Err("Prompt must not be empty".to_string());
     }
-    let output_script = services.config.lock().unwrap().output_script.clone();
+    let output_script = &snapshot.output_script;
     let mut result = process_text_with_shared_config(
-        services, llm_performance, None, text, Some(prompt),
+        snapshot, llm_performance, None, text, Some(prompt),
     ).await?;
     if output_script == "zh-TW" && result.success && contains_chinese(&result.text) {
         result.text = to_traditional_chinese(&result.text);
@@ -341,7 +352,7 @@ fn record_processing_time(
 }
 
 async fn process_text_with_shared_config(
-    services: State<'_, AppServices>,
+    snapshot: &crate::config::AppConfig,
     llm_performance: State<'_, LlmPerformanceState>,
     scene_id: Option<String>,
     text: String,
@@ -355,7 +366,7 @@ async fn process_text_with_shared_config(
 
     // 获取全局 LLM 配置 + 场景提示词
     let (llm_config, prompt_type, custom_prompt, provider_id) = {
-        let config = services.config.lock().unwrap();
+        let config = snapshot;
 
         // 获取场景配置（用于获取提示词）
         // File calls supply an explicit prompt and do not need a realtime scene.
@@ -402,7 +413,7 @@ async fn process_text_with_shared_config(
 
     // 获取 Provider 配置
     let (provider_meta, provider_instance) = {
-        let config = services.config.lock().unwrap();
+        let config = snapshot;
 
         info!("[LLM] Using provider_id: {}", provider_id);
 
@@ -436,7 +447,7 @@ async fn process_text_with_shared_config(
 
     // 获取提示词预设
     let presets = {
-        let config = services.config.lock().unwrap();
+        let config = snapshot;
         config.llm_prompt_presets.clone()
     };
 
@@ -471,7 +482,7 @@ async fn process_text_with_shared_config(
     // Decide before adding a vocabulary suffix. Never override an edited preset.
     let builtin_light = light_polish::is_builtin(&prompt_type, custom_prompt.as_deref(), &user_prompt);
     let user_prompt = {
-        let config = services.config.lock().unwrap();
+        let config = snapshot;
         with_vocabulary(user_prompt, &config.user_dictionary)
     };
 
@@ -553,6 +564,41 @@ pub async fn llm_process_text_for_scene_with_progress(
     text: String,
     prompt: Option<String>,
 ) -> Result<LlmResponse, String> {
+    process_scene(app, services, llm_performance, scene_id, text, prompt, None).await
+}
+
+// The queue never stores credentials and cannot silently switch providers.
+#[derive(PartialEq)]
+pub(crate) struct VoiceRoute {
+    pub provider: String,
+    model: String,
+    endpoint: Option<String>,
+    enabled: bool,
+}
+
+impl VoiceRoute {
+    pub fn from_config(config: &crate::config::AppConfig) -> Self {
+        let llm = &config.global_model_config.llm;
+        let instance = config.llm_providers.get(&llm.provider_id);
+        Self {
+            provider: llm.provider_id.clone(),
+            model: llm.model.clone(),
+            endpoint: instance.map(|i| i.base_url.clone()),
+            enabled: llm.enabled != Some(false) && instance.is_none_or(|i| i.enabled),
+        }
+    }
+}
+
+pub(crate) async fn process_scene(
+    app: AppHandle,
+    services: State<'_, AppServices>,
+    llm_performance: State<'_, LlmPerformanceState>,
+    scene_id: String,
+    text: String,
+    prompt: Option<String>,
+    native: Option<(u64, VoiceRoute)>,
+) -> Result<LlmResponse, String> {
+    let snapshot = services.config.lock().map_err(|e| e.to_string())?.clone();
     info!(
         "[LLM] Processing text for scene with progress: {}, {} chars",
         scene_id,
@@ -561,7 +607,7 @@ pub async fn llm_process_text_for_scene_with_progress(
 
     // 获取全局 LLM 配置 + 场景提示词 + 输出文字设置
     let (llm_config, prompt_type, custom_prompt, provider_id, output_script) = {
-        let config = services.config.lock().unwrap();
+        let config = &snapshot;
 
         // 获取场景配置（用于获取提示词）
         let scene = config
@@ -584,6 +630,12 @@ pub async fn llm_process_text_for_scene_with_progress(
 
         // 检查是否配置了全局 LLM
         let global_llm = &config.global_model_config.llm;
+
+        if let Some((_, route)) = &native {
+            if *route != VoiceRoute::from_config(config) {
+                return Err("Polishing settings changed while the recording was queued".into());
+            }
+        }
 
         // 如果没有配置 provider_id 或 model，返回错误
         if global_llm.provider_id.is_empty() || global_llm.model.is_empty() {
@@ -613,7 +665,7 @@ pub async fn llm_process_text_for_scene_with_progress(
 
     // 获取 Provider 配置
     let (provider_meta, provider_instance) = {
-        let config = services.config.lock().unwrap();
+        let config = &snapshot;
 
         info!("[LLM] Using provider_id: {}", provider_id);
 
@@ -647,7 +699,7 @@ pub async fn llm_process_text_for_scene_with_progress(
 
     // 获取提示词预设
     let presets = {
-        let config = services.config.lock().unwrap();
+        let config = &snapshot;
         config.llm_prompt_presets.clone()
     };
 
@@ -682,7 +734,7 @@ pub async fn llm_process_text_for_scene_with_progress(
     // Decide before adding a vocabulary suffix. Never override an edited preset.
     let builtin_light = light_polish::is_builtin(&prompt_type, custom_prompt.as_deref(), &user_prompt);
     let user_prompt = {
-        let config = services.config.lock().unwrap();
+        let config = &snapshot;
         with_vocabulary(user_prompt, &config.user_dictionary)
     };
 
@@ -731,6 +783,11 @@ pub async fn llm_process_text_for_scene_with_progress(
         LlmService::from_provider_instance(llm_config.clone(), provider_meta, provider_instance)?;
 
     // 获取超时时间
+    // Bound a stalled live provider even if it ignores its own deadline.
+    // Leave file jobs and explicit legacy calls on their configured budgets.
+    let timeout_secs = if native.is_some() {
+        provider_timeout_secs.saturating_add(3).min(60)
+    } else { timeout_secs };
     let timeout = std::time::Duration::from_secs(timeout_secs);
 
     // 创建进度 channel（容量 16，足够缓冲进度事件）
@@ -756,6 +813,9 @@ pub async fn llm_process_text_for_scene_with_progress(
                 progress.total,
                 progress.percentage
             );
+            if native.as_ref().is_some_and(|(id,_)| !crate::voice::latest_session(&app_clone,*id)) {
+                continue;
+            }
             if let Err(e) = app_clone.emit("llm-progress", &progress) {
                 log::warn!("[LLM] Failed to emit progress event: {}", e);
             }

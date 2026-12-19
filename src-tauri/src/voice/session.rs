@@ -17,6 +17,7 @@ pub(super) enum Phase {
 
 #[derive(Clone, Debug)]
 pub(super) enum Job {
+    Busy,
     Start(Press),
     Stop(Press),
     Cancel,

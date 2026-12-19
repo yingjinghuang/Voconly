@@ -460,6 +460,7 @@ impl AudioCapture {
                 );
 
                 let build = Instant::now();
+                let (ready_tx, ready_rx) = mpsc::sync_channel(1);
                 let stream = match config.sample_format() {
                     cpal::SampleFormat::I16 => AudioCapture::build_stream::<i16>(
                         &thread_device,
@@ -469,6 +470,7 @@ impl AudioCapture {
                         stop_flag_for_stream.clone(),
                         stream_healthy.clone(),
                         last_stream_callback_ms.clone(),
+                        ready_tx,
                     )
                     .map_err(|e| format!("Failed to build input stream: {e}"))?,
                     cpal::SampleFormat::I32 => AudioCapture::build_stream::<i32>(
@@ -479,6 +481,7 @@ impl AudioCapture {
                         stop_flag_for_stream.clone(),
                         stream_healthy.clone(),
                         last_stream_callback_ms.clone(),
+                        ready_tx,
                     )
                     .map_err(|e| format!("Failed to build input stream: {e}"))?,
                     cpal::SampleFormat::F32 => AudioCapture::build_stream::<f32>(
@@ -489,6 +492,7 @@ impl AudioCapture {
                         stop_flag_for_stream.clone(),
                         stream_healthy.clone(),
                         last_stream_callback_ms.clone(),
+                        ready_tx,
                     )
                     .map_err(|e| format!("Failed to build input stream: {e}"))?,
                     sample_format => {
@@ -504,13 +508,7 @@ impl AudioCapture {
                 // Do not trust play() alone. WASAPI can accept play() while the
                 // input endpoint is stalled and never deliver a single callback.
                 let first_callback_wait = Instant::now();
-                while last_stream_callback_ms.load(Ordering::Acquire) == 0
-                    && first_callback_wait.elapsed()
-                        < Duration::from_millis(FIRST_AUDIO_CALLBACK_TIMEOUT_MS)
-                {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-
+                let _ = ready_rx.recv_timeout(Duration::from_millis(FIRST_AUDIO_CALLBACK_TIMEOUT_MS));
                 if last_stream_callback_ms.load(Ordering::Acquire) == 0 {
                     stream_healthy.store(false, Ordering::Release);
                     return Err(format!(
@@ -679,6 +677,7 @@ impl AudioCapture {
         stop_flag: Arc<AtomicBool>,
         stream_healthy: Arc<AtomicBool>,
         last_stream_callback_ms: Arc<AtomicU64>,
+        ready_tx: mpsc::SyncSender<()>,
     ) -> Result<cpal::Stream, cpal::BuildStreamError>
     where
         T: Sample + SizedSample + Send + 'static,
@@ -689,10 +688,14 @@ impl AudioCapture {
         let stream_healthy_for_data = stream_healthy.clone();
         let stream_healthy_for_error = stream_healthy;
         let last_callback_for_data = last_stream_callback_ms;
+        let mut notify_ready = Some(ready_tx);
 
         let stream_cb = move |data: &[T], _: &cpal::InputCallbackInfo| {
             last_callback_for_data.store(now_millis(), Ordering::Release);
             stream_healthy_for_data.store(true, Ordering::Release);
+            if let Some(tx) = notify_ready.take() {
+                let _ = tx.try_send(());
+            }
 
             match frame_action(stop_flag.load(Ordering::Acquire), &mut eos_sent) {
                 FrameAction::Discard => return,
@@ -831,6 +834,9 @@ fn run_consumer(
 
     /// 当前活跃的识别线程数量
     let mut active_recognition_threads: usize = 0;
+    // A previous HTTP call can outlive a stop deadline. Keep at most one
+    // extra worker for that case, without making a new session wait for it.
+    let mut current_threads: usize = 0;
 
     /// 待处理的识别任务队列
     let mut pending_queue = PendingTaskQueue::new(MAX_PENDING_QUEUE_SIZE);
@@ -1307,6 +1313,7 @@ fn run_consumer(
                 continue;
             }
 
+            current_threads = current_threads.saturating_sub(1);
             apply_segment_result(&mut segments, &recognition, &app_handle);
             match recognition.kind {
                 RecognitionKind::Partial => {
@@ -1367,7 +1374,7 @@ fn run_consumer(
 
         // ===== Partial/Final: 从队列取任务执行 =====
         // 如果有空闲 Worker 且队列不为空，启动新任务
-        while active_recognition_threads < MAX_PARALLEL_RECOGNITIONS && !pending_queue.is_empty() {
+        while current_threads < MAX_PARALLEL_RECOGNITIONS && active_recognition_threads < MAX_PARALLEL_RECOGNITIONS + 1 && !pending_queue.is_empty() {
             if let Some(task) = pending_queue.pop() {
                 let previous_context = if rolling_asr_context.is_empty() {
                     None
@@ -1383,6 +1390,7 @@ fn run_consumer(
                     live.clone(),
                 );
                 active_recognition_threads += 1;
+                current_threads += 1;
                 log::debug!("[Queue] Started task from queue, active_threads={}, queue_size={}",
                     active_recognition_threads, pending_queue.tasks.len());
             }
@@ -1397,6 +1405,7 @@ fn run_consumer(
                     realtime_settings = None;
                     live = Arc::new(AtomicBool::new(true));
                     segments = super::recovery::Segments::default();
+                    current_threads = 0;
                     recognition_session_id = recognition_session_id.wrapping_add(1);
                     rolling_asr_context.clear();
                     current_soft_threshold_secs = SOFT_THRESHOLD_SECS;
@@ -1404,9 +1413,7 @@ fn run_consumer(
                     api_asr_mode = false;
                     // A previous session may have a late end marker or FFT tail.
                     while sample_rx.try_recv().is_ok() {}
-                    frame_resampler = FrameResampler::new(
-                        in_sample_rate as usize, WHISPER_SAMPLE_RATE, Duration::from_millis(32),
-                    );
+                    frame_resampler.reset();
                     processed_samples.clear();
                     recording = true;
                     last_vad_status = false;
@@ -1671,13 +1678,18 @@ fn run_consumer(
                         // 否则队列中的任务可能永远不会被启动
                         // Long recordings may leave multiple final segments queued.
                         // The previous 10s ceiling silently abandoned the tail.
-                        let max_wait = std::time::Duration::from_secs(300);
+                        let seconds = recording_start_time.map(|t| t.elapsed().as_secs()).unwrap_or_default();
+                        let outstanding = current_threads + pending_queue.tasks.len();
+                        let max_wait = super::recovery::stop_budget(api_asr_mode, seconds, outstanding);
+                        log::info!(target:"voconly::mic_metrics",
+                            "[Workflow] asr_stop_budget_s={} recording_s={} outstanding={}",
+                            max_wait.as_secs(), seconds, outstanding);
                         let start = std::time::Instant::now();
                         let mut last_log_time = start;
 
                         loop {
                             // 先尝试从队列取任务执行（如果还有空闲 Worker）
-                            while active_recognition_threads < MAX_PARALLEL_RECOGNITIONS && !pending_queue.is_empty() {
+                            while current_threads < MAX_PARALLEL_RECOGNITIONS && active_recognition_threads < MAX_PARALLEL_RECOGNITIONS + 1 && !pending_queue.is_empty() {
                                 if let Some(task) = pending_queue.pop() {
                                     let previous_context = if rolling_asr_context.is_empty() {
                                         None
@@ -1693,13 +1705,14 @@ fn run_consumer(
                                         live.clone(),
                                     );
                                     active_recognition_threads += 1;
+                                    current_threads += 1;
                                     log::info!("[Stop] Started queued task, active_threads={}", active_recognition_threads);
                                 }
                             }
 
                             // Wake on completion instead of adding a 50 ms
                             // polling tick to every final transcript.
-                            if let Some(recognition) = (active_recognition_threads > 0)
+                            if let Some(recognition) = (current_threads > 0 || !pending_queue.is_empty())
                                 .then(|| recognition_rx.recv_timeout(Duration::from_millis(100)).ok()).flatten()
                             {
                                 active_recognition_threads = active_recognition_threads.saturating_sub(1);
@@ -1714,6 +1727,7 @@ fn run_consumer(
                                     continue;
                                 }
 
+                                current_threads = current_threads.saturating_sub(1);
                                 apply_segment_result(&mut segments, &recognition, &app_handle);
                                 match recognition.kind {
                                     RecognitionKind::Partial => {
@@ -1765,7 +1779,7 @@ fn run_consumer(
 
                             // 检查是否所有任务都完成：队列为空 且 没有活跃线程
                             let queue_empty = pending_queue.is_empty();
-                            let all_done = queue_empty && active_recognition_threads == 0;
+                            let all_done = queue_empty && current_threads == 0;
 
                             if all_done {
                                 log::info!("[Stop] All recognition tasks completed (queue empty, no active threads)");
@@ -1840,6 +1854,7 @@ fn run_consumer(
 
                     // Any task that somehow outlives Stop (for example after the
                     // bounded wait above) must not be able to mutate the next session.
+                    current_threads = 0;
                     recognition_session_id = recognition_session_id.wrapping_add(1);
                     log::info!("Recording stopped");
                 }
@@ -1849,6 +1864,7 @@ fn run_consumer(
                     realtime_settings = None;
                     segments = super::recovery::Segments::default();
                     // Invalidate any in-flight recognition task immediately.
+                    current_threads = 0;
                     recognition_session_id = recognition_session_id.wrapping_add(1);
                     rolling_asr_context.clear();
                     recording = false;
@@ -2008,6 +2024,14 @@ impl FrameResampler {
         }
     }
 
+    // Reuse FFT plans and allocations, never a previous recording's tail.
+    fn reset(&mut self) {
+        self.input_buffer.clear();
+        if let Some(resampler) = &mut self.resampler {
+            resampler.reset();
+        }
+    }
+
     fn push<F: FnMut(&[f32])>(&mut self, samples: &[f32], callback: &mut F) {
         // No resampling needed
         if self.resampler.is_none() {
@@ -2077,5 +2101,20 @@ impl FrameResampler {
 
             callback(&output_buffer);
         }
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+    #[test]
+    fn resetting_fft_drops_previous_voice_and_partial_frame() {
+        let mut r = FrameResampler::new(48000, 16000, Duration::from_millis(32));
+        r.push(&vec![0.9; 5001], &mut |_| {});
+        r.reset();
+        let mut out = Vec::new();
+        r.push(&vec![0.0; 4800], &mut |s| out.extend_from_slice(s));
+        r.finish(&mut |s| out.extend_from_slice(s));
+        assert!(!out.is_empty() && out.iter().all(|v| *v == 0.0));
     }
 }

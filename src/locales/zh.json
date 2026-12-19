@@ -562,6 +562,7 @@
     "modelDownloading": "「{{name}}」正在下载中，请稍后再试",
     "historyWriteFailed": "历史记录保存失败",
     "emptyPolish": "润色返回空白，已保留原文",
+    "voiceQueueFull": "还有多句待处理，请等一条完成后再按录音快捷键。",
     "recordingFailed": "录音控制出错",
     "recordingStartFailed": "录音启动失败"
   },

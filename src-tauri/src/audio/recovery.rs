@@ -163,8 +163,27 @@ pub(crate) fn retry_delay(status: u16, retry_after: Option<&str>) -> Option<Dura
     Some(Duration::from_millis(ms))
 }
 
+// Only cloud segments have retained samples and can safely time out early.
+// Allow one brief retry for a short dictation, more time for each queued part.
+pub(crate) fn stop_budget(cloud: bool, seconds: u64, outstanding: usize) -> std::time::Duration {
+    let extra = (outstanding.saturating_sub(1) as u64).saturating_mul(15);
+    let secs = if cloud {
+        15_u64.saturating_add(seconds / 2).saturating_add(extra).min(300)
+    } else { 300 };
+    std::time::Duration::from_secs(secs)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cloud_stop_deadline_tracks_backlog_and_length() {
+        let budget = |seconds, tasks| super::stop_budget(true, seconds, tasks).as_secs();
+        assert_eq!(budget(1,1),15);
+        assert!(budget(8,3) > budget(8,1));
+        assert!(budget(90,1) > budget(8,1));
+        assert_eq!(budget(900,200),300);
+        assert_eq!(super::stop_budget(false,1,1).as_secs(),300);
+    }
     use super::*;
     #[test]
     fn only_retry_brief_transient_responses() {

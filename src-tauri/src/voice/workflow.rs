@@ -1,7 +1,7 @@
 //! One immutable ASR snapshot, at most one model call and one insertion.
 //! The WebView displays progress and consumes a receipt. It never authorizes
 //! a second paste, even if it reloads while the provider is running.
-use super::{elapsed, Notice};
+use super::{elapsed, metrics, Notice};
 use crate::{
     audio::recovery::RecoveryView,
     commands::{dictionary, llm, performance::LlmPerformanceState},
@@ -35,7 +35,11 @@ pub(super) struct Work {
     pub scene: String,
     pub stopped: Instant,
     pub duration: u32,
-    pub defaults: UserPromptPresets,
+    snapshot: crate::DictationSnapshot,
+    queued_at: Instant,
+    edit: Result<Option<(String, llm::VoiceRoute)>, String>,
+    #[cfg(windows)]
+    target: Option<crate::text_input::windows::InputTarget>,
 }
 
 // Match countWords in src/utils/i18n.ts, including UTF-16 length in CJK
@@ -93,10 +97,14 @@ fn prompt(
     None
 }
 
-fn scene_prompt(app: &AppHandle, work: &Work) -> Result<Option<String>, String> {
+fn scene_prompt(
+    app: &AppHandle,
+    scene_id: &str,
+    defaults: &UserPromptPresets,
+) -> Result<Option<(String, llm::VoiceRoute)>, String> {
     let services = app.state::<AppServices>();
     let config = services.config.lock().map_err(|e| e.to_string())?;
-    let Some(scene) = config.scenes.iter().find(|s| s.id == work.scene) else {
+    let Some(scene) = config.scenes.iter().find(|s| s.id == scene_id) else {
         return Err("The selected recording scene no longer exists".into());
     };
     let llm = &config.global_model_config.llm;
@@ -107,8 +115,9 @@ fn scene_prompt(app: &AppHandle, work: &Work) -> Result<Option<String>, String> 
         &scene.prompt_type,
         scene.custom_prompt.as_deref(),
         config.llm_prompt_presets.as_ref(),
-        &work.defaults,
-    ))
+        defaults,
+    )
+    .map(|prompt| (prompt, llm::VoiceRoute::from_config(&config))))
 }
 
 enum Output {
@@ -129,52 +138,106 @@ fn resolve(result: Result<LlmResponse, String>) -> Output {
     }
 }
 
-fn timing(app: &AppHandle, label: &str, since: Instant) {
-    let _ = crate::record_workflow_timing(app.clone(), label.into(), elapsed(since));
+// Keep the settings diagnostic on the newest recording. An older delivery
+// still contributes a latency sample, even after another shortcut was pressed.
+fn observe(app: &AppHandle, id: u64, label: &'static str, ms: u64) {
+    metrics::observe(id, label, ms);
+    let state = app.state::<crate::AppState>();
+    if let Ok(mut diagnostic) = state.last_recording_diagnostic.lock() {
+        if super::latest_session(app, id) {
+            diagnostic.timings.insert(label.into(), ms);
+        }
+    };
+}
+
+// Freeze everything that would be replaced by the next microphone start.
+// This runs on the capture worker before releasing the recorder.
+pub(super) fn freeze(
+    app: &AppHandle,
+    id: u64,
+    scene: String,
+    stopped: Instant,
+    duration: u32,
+    defaults: &UserPromptPresets,
+) -> Result<Work, String> {
+    let snapshot = crate::get_dictation_snapshot(app.clone())?;
+    observe(
+        app,
+        id,
+        if snapshot.recovery.is_some() {
+            "stop_to_recovery_ms"
+        } else {
+            "stop_to_asr_result_ms"
+        },
+        elapsed(stopped),
+    );
+    #[cfg(windows)]
+    let target = app
+        .state::<crate::AppState>()
+        .recording_input_target
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take();
+    let edit = scene_prompt(app, &scene, defaults);
+    if let Err(e) = crate::clear_capture_preview(app.clone()) {
+        log::warn!("[Voice] Preview cleanup: {e}");
+    }
+    Ok(Work {
+        scene,
+        stopped,
+        duration,
+        snapshot,
+        edit,
+        queued_at: Instant::now(),
+        #[cfg(windows)]
+        target,
+    })
 }
 
 pub(super) async fn execute(app: AppHandle, id: u64, work: Work) -> Result<Receipt, String> {
-    let snapshot = crate::get_dictation_snapshot(app.clone())?;
-    if let Some(item) = snapshot.recovery {
-        timing(&app, "stop_to_recovery_ms", work.stopped);
+    observe(&app, id, "queue_wait_ms", elapsed(work.queued_at));
+    if let Some(item) = work.snapshot.recovery {
         return Ok(Receipt::Recovery {
             item,
             duration: work.duration,
         });
     }
-    let raw = snapshot.text;
-    timing(&app, "stop_to_asr_result_ms", work.stopped);
+    let raw = work.snapshot.text;
     if raw.trim().is_empty() {
         return Ok(Receipt::Empty);
     }
 
-    let output = match scene_prompt(&app, &work) {
+    let output = match work.edit {
         Err(error) => Output::Fallback(error),
         Ok(None) => Output::Raw,
-        Ok(Some(prompt)) => {
+        Ok(Some((prompt, route))) => {
+            let service = match route.provider.as_str() {
+                "codex" => "codex_polish_ms",
+                "uai" => "uai_polish_ms",
+                _ => "other_polish_ms",
+            };
             let mut notice = Notice::new(id, work.scene.clone(), "polishing");
             notice.text_len = raw.encode_utf16().count();
             notice.send(&app);
             let start = Instant::now();
-            let response = llm::llm_process_text_for_scene_with_progress(
+            let response = llm::process_scene(
                 app.clone(),
                 app.state::<AppServices>(),
                 app.state::<LlmPerformanceState>(),
                 work.scene.clone(),
                 raw.clone(),
                 Some(prompt),
+                Some((id, route)),
             )
             .await;
             let resolved = resolve(response);
-            timing(
-                &app,
-                if matches!(resolved, Output::Edited(_)) {
-                    "asr_to_llm_result_ms"
-                } else {
-                    "asr_to_llm_failure_ms"
-                },
-                start,
-            );
+            let ms = elapsed(start);
+            if matches!(resolved, Output::Edited(_)) {
+                observe(&app, id, service, ms);
+                observe(&app, id, "asr_to_llm_result_ms", ms);
+            } else {
+                observe(&app, id, "asr_to_llm_failure_ms", ms);
+            }
             resolved
         }
     };
@@ -186,19 +249,30 @@ pub(super) async fn execute(app: AppHandle, id: u64, work: Work) -> Result<Recei
     if warning.is_none() {
         Notice::new(id, work.scene, "inserting").send(&app);
     }
-    let _ = crate::clear_preview_text(app.clone()).await;
     let started = Instant::now();
     // A clipboard error or late acknowledgement may follow a successful
     // paste. Never retry with the other text in that case.
     #[cfg(windows)]
-    let input = crate::insert_windows_text(app.clone(), text.clone(), true);
+    let input = crate::insert_for_target(app.clone(), text.clone(), work.target, true, Some(id));
     #[cfg(not(windows))]
     let input = crate::simulate_input(app.clone(), text.clone());
     let delivery = input.await.unwrap_or_else(|error| {
         InputOutcome::new(InputStatus::Uncertain, "keyboard", Some(error), false)
     });
-    timing(&app, "final_text_to_insertion_ms", started);
-    timing(&app, metric, work.stopped);
+    observe(&app, id, "final_text_to_insertion_ms", elapsed(started));
+    observe(
+        &app,
+        id,
+        if matches!(
+            delivery.status,
+            InputStatus::Submitted | InputStatus::Confirmed
+        ) {
+            metric
+        } else {
+            "stop_to_manual_recovery_ms"
+        },
+        elapsed(work.stopped),
+    );
 
     let store = app.clone();
     let content = text.clone();

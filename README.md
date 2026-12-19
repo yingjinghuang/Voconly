@@ -54,9 +54,11 @@ Major fork-specific improvements:
 
 ### Windows setup and dictation
 
-Run the 0.7.1 installer over an existing installation. It offers an in-place update for older NSIS versions and a repair for the same version. Removal keeps personal data by default. The English and Chinese wizard uses the artwork in `src-tauri/nsis`. Run `node src-tauri/nsis/artwork.mjs` to regenerate the bitmaps and setup icon.
+Run the 0.8.0 installer over an existing installation. It offers an in-place update for older NSIS versions and a repair for the same version. Removal keeps personal data by default. The English and Chinese wizard uses the artwork in `src-tauri/nsis`. Run `node src-tauri/nsis/artwork.mjs` to regenerate the bitmaps and setup icon.
 
-The standard Windows build now owns the full dictation session in Rust. After the capture worker finishes, one task checks for missing segments, applies the selected editing mode, attempts insertion once and persists history. The UI can reattach without starting another model request or paste.
+Once transcription finishes, a new recording can start while previous edits are pending. Rust keeps up to four deliveries in order, checks each original input target and offers manual recovery if focus changes. Pending tasks live in memory. Wait for them to finish before quitting. The UI can reattach without issuing a second paste.
+
+File transcription saves the original before optional AI processing. History loads a page of previews on demand. Opening, copying or exporting a result fetches the full record. Stage latency logs include sample count, P50 and P95 for up to 100 recent observations per stage in the current process.
 
 ### Windows recording control
 
