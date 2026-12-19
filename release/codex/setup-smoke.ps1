@@ -1,5 +1,5 @@
 # Exercise the packaged wizard on an isolated, disposable Windows runner.
-# No install/uninstall buttons are pressed. Capture only the app's own window.
+# Inspect the three entry points before testing a real install in a clean profile.
 param([Parameter(Mandatory)][string]$Version)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -21,6 +21,13 @@ public static class SetupWindow {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr count, StringBuilder text, uint flags, uint ms, out IntPtr result);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr hwnd);
+    public static bool Click(IntPtr hwnd,int id) {
+        bool hit=false;
+        EnumChildWindows(hwnd,(c,d)=>{if(IsWindowVisible(c)&&GetDlgCtrlID(c)==id) {hit=PostMessage(c,245,IntPtr.Zero,IntPtr.Zero);return false;}return true;},IntPtr.Zero);
+        return hit;
+    }
     public static string Labels(IntPtr hwnd) {
         var labels = new List<string>();
         EnumChildWindows(hwnd, (c, data) => {
@@ -47,7 +54,7 @@ function Test-VoconlyPage([string]$Page,[string]$Expected) {
             $window = $proc.MainWindowHandle
             if ($window -eq [IntPtr]::Zero) { continue }
             $labels = [SetupWindow]::Labels($window)
-            if ($labels.Contains($Version) -and $labels -match $Expected) {
+            if ($labels.Contains($Version) -and $labels -match $Expected -and $labels -match 'Minimize|最小化') {
                 Write-Host "Verified $Page page for version $Version"
                 $rect = [SetupWindow+Rect]::new()
                 if ([SetupWindow]::GetWindowRect($window,[ref]$rect)) {
@@ -59,6 +66,7 @@ function Test-VoconlyPage([string]$Page,[string]$Expected) {
                     if ($rendered) { $bitmap.Save((Join-Path $output.FullName "$Page.png"),[System.Drawing.Imaging.ImageFormat]::Png) }
                     $bitmap.Dispose()
                 }
+                if (!(Test-Path (Join-Path $output.FullName "$Page.png"))) { throw "No screenshot for $Page" }
                 return
             }
         } while ([DateTime]::UtcNow -lt $limit)
@@ -81,10 +89,10 @@ Test-VoconlyPage 'install' 'Change folder|更改安装位置'
 $fixture = $hive.CreateSubKey($key)
 try {
     $fixture.SetValue('DisplayName','Voconly')
-    $fixture.SetValue('DisplayVersion','0.6.11')
+    $fixture.SetValue('DisplayVersion','0.8.0')
     $fixture.SetValue('UninstallString','fixture-only')
     $fixture.Flush()
-    Test-VoconlyPage 'upgrade' '0\.6\.11'
+    Test-VoconlyPage 'upgrade' '0\.8\.0'
     $fixture.SetValue('DisplayVersion',$Version)
     $fixture.Flush()
     Test-VoconlyPage 'repair' 'Repair Voconly|修复 Voconly'
@@ -92,3 +100,44 @@ try {
     $fixture.Dispose()
     $hive.DeleteSubKey($key,$false)
 }
+
+# The previous fixture is gone. Check the real folder, completion button and
+# installed version. Never start the installed voice app or interact with a
+# pre-existing user's installation. The entire hosted VM is disposable.
+$folder = Join-Path $env:LOCALAPPDATA 'Voconly'
+if ((Test-Path $folder) -or $hive.OpenSubKey($key)) { throw 'Expected a clean runner profile.' }
+function Wait-VoconlyLabels($proc, $expected) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(35)
+    do {
+        Start-Sleep -Milliseconds 200
+        $proc.Refresh()
+        if ($proc.HasExited) { throw "Premature setup exit $($proc.ExitCode)" }
+        $window=$proc.MainWindowHandle
+        if ($window -eq [IntPtr]::Zero) {continue}
+        $labels=[SetupWindow]::Labels($window)
+        if ($labels -match $expected) {return $labels}
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Timeout waiting for $expected. Visible labels $labels"
+}
+function Invoke-VoconlyControl($proc, $id) {
+    if (![SetupWindow]::Click($proc.MainWindowHandle,$id)) {throw "Missing installer control $id"}
+}
+
+$proc = Start-Process -FilePath $exe.FullName -PassThru
+try {
+    $labels = Wait-VoconlyLabels $proc 'Change folder|更改安装位置'
+    if (!$labels.Contains($folder)) { throw "Unexpected target folder $labels" }
+    Invoke-VoconlyControl $proc 8101
+    $null = Wait-VoconlyLabels $proc 'Open Voconly|打开 Voconly'
+    Invoke-VoconlyControl $proc 8106
+    if (!$proc.WaitForExit(8000) -or $proc.ExitCode -ne 0) {throw "Unexpected installer exit $($proc.ExitCode)"}
+} finally {
+    if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
+    $proc.Dispose()
+}
+$installed = $hive.OpenSubKey($key)
+if (!$installed -or $installed.GetValue('DisplayVersion') -ne $Version) {throw "Incorrect installed version"}
+$binary = $installed.GetValue('MainBinaryName')
+$installed.Dispose()
+if (!(Test-Path (Join-Path $folder $binary))) {throw 'App missing'}
+Write-Host "Verified Windows installation and finish page for $Version"

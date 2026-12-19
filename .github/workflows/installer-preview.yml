@@ -21,6 +21,16 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Render setup
         run: ./release/codex/preview.ps1 -Version '0.8.1'
+      - name: Check production template with an inert payload
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force src-tauri/target/release
+          Copy-Item src-tauri/nsis/Preview.exe src-tauri/target/release/voconly-tauri.exe
+          New-Item -ItemType Directory -Force dist
+          npx --yes --package=@tauri-apps/cli@2.11.3 tauri bundle --bundles nsis --ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Exercise packaged wizard
+        run: ./release/codex/setup-smoke.ps1 -Version '0.8.1'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
