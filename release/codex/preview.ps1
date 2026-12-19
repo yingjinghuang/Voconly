@@ -77,7 +77,7 @@ foreach ($s in "install-1033","upgrade-2052","repair-1033","remove-2052","instal
             if (![SetupWindow]::Click($proc.MainWindowHandle,8101)) {throw "No primary button"}
             Start-Sleep -Milliseconds 450
             Shot $proc 'progress'
-            Start-Sleep -Milliseconds 1600
+            Start-Sleep -Milliseconds 2050
             Shot $proc 'final'
             if (![SetupWindow]::Click($proc.MainWindowHandle,8106)) {throw "No close button"}
             if (!$proc.WaitForExit(3500)) {throw "No exit"}

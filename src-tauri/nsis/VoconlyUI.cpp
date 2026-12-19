@@ -53,7 +53,7 @@ struct Stack {
 constexpr int Width=752, Height=466, Split=276;
 constexpr int Primary=8101, Browse=8102, Dismiss=8103, Minimize=8104,
               Check=8105, Secondary=8106, PathLabel=8107, Heading=8108,
-              Version=8109, Description=8110, Location=8111, Progress=8112;
+              Version=8109, Description=8110, Location=8111, Progress=8112, BuildNumber=8113;
 constexpr UINT_PTR Timer=712;
 constexpr COLORREF Paper=RGB(251,252,252), Ink=RGB(19,36,39),
     Muted=RGB(83,102,105), Teal=RGB(0,104,89), Rust=RGB(161,54,49);
@@ -96,7 +96,7 @@ void label(HDC dc,const wchar_t* s,RECT r,int size,int weight,COLORREF color,UIN
 // display resolution and cached, including when moving between DPI settings.
 void sound(Graphics &g) {
     g.SetClip(RectF(0,0,Split,Height));
-    LinearGradientBrush base(PointF(0,0),PointF(90,Height),
+    LinearGradientBrush base(PointF(0,0),PointF(0,Height+3),
         Color(7,28,37),Color(5,55,61));
     g.FillRectangle(&base,0,0,Split,Height);
     auto glow=[&](float x,float y,float r,Color center) {
@@ -191,8 +191,8 @@ void Surface::background(HDC dc) {
         if(done()) {
             SolidBrush color(Color(0,115,91));
             g.FillEllipse(&color,319,73,21,21);
-            stroke(g,Color::White,1.9f,324,83,328,87);
-            stroke(g,Color::White,1.9f,328,87,335,79);
+            stroke(g,Color(255,255,255),1.9f,324,83,328,87);
+            stroke(g,Color(255,255,255),1.9f,328,87,335,79);
         } else {
             const Color accent=remove()?Color(165,61,52):Color(2,118,98);
             for(int i=0;i<4;i++) {
@@ -203,7 +203,6 @@ void Surface::background(HDC dc) {
     }
     label(off,L"Voconly",rect(72,29,170,42),px(24),650,RGB(246,255,252),DT_SINGLELINE|DT_VCENTER);
     label(off,L"Windows x64",rect(57,408,106,30),px(13),500,RGB(199,226,224),DT_SINGLELINE|DT_VCENTER);
-    label(off,(L"v"+version).c_str(),rect(155,408,89,30),px(13),500,RGB(199,226,224),DT_SINGLELINE|DT_VCENTER|DT_RIGHT);
     SelectObject(off,prev);
     DeleteDC(off);
 }
@@ -216,8 +215,8 @@ void Surface::layout() {
     wstring eyebrow=tr(L"WINDOWS SETUP",L"安装向导"),title,desc,action;
     if(mode==L"install") {
         title=tr(L"Install Voconly",L"安装 Voconly");
-        desc=tr(L"Dictate in any app. Let Voconly transcribe your words and polish the text as you speak.",
-                L"在常用应用中直接语音输入。说完后，Voconly 会转成文字，也可以按你的习惯润色。");
+        desc=tr(L"Speak into any app. Voconly turns your voice into text, with optional polishing.",
+                L"在常用应用中直接语音输入。说完后自动转成文字，也可以按你的习惯润色。");
         action=tr(L"Install",L"立即安装");
     } else if(update || repair) {
         title=update?tr(L"Update Voconly",L"更新 Voconly"):tr(L"Repair Voconly",L"修复 Voconly");
@@ -249,6 +248,7 @@ void Surface::layout() {
         desc=remove()?tr(L"Removing application files and shortcuts.",L"正在移除应用文件和快捷方式。"):
             tr(L"Setting up the app for your Windows account.",L"正在为当前 Windows 账户配置应用。");
     }
+    add(BuildNumber,L"v"+version,155,408,89,30);
     add(Version,eyebrow,346,66,356,34);
     add(Heading,title,317,102,400,53);
     add(Description,desc,319,162,389,62);
@@ -280,6 +280,15 @@ void Surface::layout() {
 
 void Surface::drawItem(const DRAWITEMSTRUCT &d) {
     int id=int(d.CtlID);
+    if(id==BuildNumber) {
+        if(!image)background(d.hDC);
+        auto off=CreateCompatibleDC(d.hDC);
+        auto prev=SelectObject(off,image);
+        BitBlt(d.hDC,0,0,d.rcItem.right,d.rcItem.bottom,off,px(155),px(408),SRCCOPY);
+        SelectObject(off,prev);DeleteDC(off);
+        label(d.hDC,(L"v"+version).c_str(),d.rcItem,px(13),500,RGB(199,226,224),DT_SINGLELINE|DT_VCENTER|DT_RIGHT);
+        return;
+    }
     wchar_t text[2048]={};
     GetWindowTextW(d.hwndItem,text,2048);
     bool focus=(d.itemState&ODS_FOCUS)&&!(d.itemState&ODS_NOFOCUSRECT);
@@ -295,7 +304,7 @@ void Surface::drawItem(const DRAWITEMSTRUCT &d) {
     {
         Graphics g(dc);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
-        g.Clear(id==PathLabel?Color::White:Color(251,252,252));
+        g.Clear(id==PathLabel?Color(255,255,255):Color(251,252,252));
         g.ScaleTransform(scale,scale);
         if(id==Primary||id==Secondary) {
             Color fill=id==Secondary?Color(232,239,238):remove()?Color(169,65,56):Color(0,112,96);
@@ -304,9 +313,9 @@ void Surface::drawItem(const DRAWITEMSTRUCT &d) {
             size=16; weight=600; fg=id==Primary?RGB(255,255,255):Ink; format|=DT_CENTER;
             if(id==Primary&&!remove()){
                 float x=w-25,y=h/2;
-                stroke(g,Color::White,1.7f,x-10,y,x+5,y);
-                stroke(g,Color::White,1.7f,x,y-5,x+5,y);
-                stroke(g,Color::White,1.7f,x,y+5,x+5,y);
+                stroke(g,Color(255,255,255),1.7f,x-10,y,x+5,y);
+                stroke(g,Color(255,255,255),1.7f,x,y-5,x+5,y);
+                stroke(g,Color(255,255,255),1.7f,x,y+5,x+5,y);
             }
         } else if(id==Minimize||id==Dismiss) {
             if(hover||down) capsule(g,RectF(1,1,w-2,h-2),8,id==Dismiss?Color(184,52,52):Color(228,236,235));
@@ -319,7 +328,7 @@ void Surface::drawItem(const DRAWITEMSTRUCT &d) {
             capsule(g,RectF(2,11,18,18),4,checked?accent:Color(255,255,255),
                 checked||hover?accent:Color(146,164,166));
             if(checked){
-                stroke(g,Color::White,1.9f,6,20,10,24);stroke(g,Color::White,1.9f,10,24,16,16);
+                stroke(g,Color(255,255,255),1.9f,6,20,10,24);stroke(g,Color(255,255,255),1.9f,10,24,16,16);
             }
             r.left+=px(31);size=14;
         } else if(id==Progress) {
@@ -440,7 +449,16 @@ LRESULT CALLBACK surfaceProc(HWND hwnd,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD
         ReleaseCapture();
         SendMessageW(ui.host,WM_NCLBUTTONDOWN,HTCAPTION,GetMessagePos());return 0;
     case WM_TIMER:
-        if(wp==Timer&&ui.get(Progress))InvalidateRect(ui.get(Progress),nullptr,FALSE);
+        if(wp==Timer&&ui.get(Progress)){
+            // On a failed extraction NSIS stays on its details page with
+            // Cancel enabled. Never leave an animated layer over the error.
+            if(IsWindowEnabled(GetDlgItem(ui.host,IDCANCEL))&&!IsWindowEnabled(GetDlgItem(ui.host,IDOK))) {
+                KillTimer(hwnd,Timer);
+                ShowWindow(hwnd,SW_HIDE);
+                return 0;
+            }
+            InvalidateRect(ui.get(Progress),nullptr,FALSE);
+        }
         return 0;
     case WM_NCDESTROY:
         RemovePropW(hwnd,L"Launch");RemoveWindowSubclass(hwnd,surfaceProc,1);break;
@@ -492,6 +510,8 @@ LRESULT CALLBACK hostProc(HWND hwnd,UINT m,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PT
 
 bool attach(HWND parent){
     if(ui.view) return true;
+    HIGHCONTRASTW hc{sizeof(hc)};
+    if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON))return false;
     GdiplusStartupInput input;
     if(GdiplusStartup(&ui.token,&input,nullptr)!=Ok) return false;
     ui.host=parent;
@@ -512,7 +532,6 @@ bool attach(HWND parent){
 // names for the 32-bit Unicode plug-in loader.
 #pragma comment(linker,"/EXPORT:Page=_Page")
 #pragma comment(linker,"/EXPORT:Read=_Read")
-#pragma comment(linker,"/EXPORT:Reveal=_Reveal")
 #define PLUGIN(name) extern "C" void __cdecl name(HWND parent,int length,wchar_t*,Entry **top,void*)
 PLUGIN(Page) {
     Stack s{length,top};
@@ -527,11 +546,9 @@ PLUGIN(Page) {
     s.push(L"1");
 }
 PLUGIN(Read) {
+    (void)parent;
     Stack s{length,top};
     s.push(GetPropW(ui.view,L"Launch")?L"1":L"0");
     s.push(ui.checked?L"1":L"0");
     s.push(ui.folder);
-}
-PLUGIN(Reveal) {
-    if(ui.view) ShowWindow(ui.view,SW_HIDE);
 }

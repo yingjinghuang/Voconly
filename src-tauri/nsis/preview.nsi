@@ -46,6 +46,7 @@ Function Progress
   Pop $Ui
 FunctionEnd
 Section Install
+  SetAutoClose true
   Sleep 1400
 SectionEnd
 Function Finish
