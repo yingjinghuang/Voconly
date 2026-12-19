@@ -101,6 +101,8 @@ interface RustAppConfig {
   showShortcutHint?: boolean;
   maxHistoryRecords?: number;
   maxRecordingDuration?: number;
+  smartPolish?: boolean;
+  recordingSoundCues?: boolean;
   segmentTranscribe?: boolean;
   previewHeight?: 'high' | 'medium' | 'low';
   tutorialCompleted?: boolean;
@@ -269,6 +271,8 @@ function convertConfigFromRust(rust: RustAppConfig): AppConfig {
     showShortcutHint: rust.showShortcutHint,
     maxHistoryRecords: rust.maxHistoryRecords,
     maxRecordingDuration: rust.maxRecordingDuration,
+    smartPolish: rust.smartPolish ?? false,
+    recordingSoundCues: rust.recordingSoundCues ?? true,
     segmentTranscribe: rust.segmentTranscribe,
     previewHeight: rust.previewHeight,
     tutorialCompleted: rust.tutorialCompleted,
@@ -320,6 +324,8 @@ function convertConfigToRust(config: AppConfig): RustAppConfig {
     showShortcutHint: config.showShortcutHint,
     maxHistoryRecords: config.maxHistoryRecords,
     maxRecordingDuration: config.maxRecordingDuration,
+    smartPolish: config.smartPolish ?? false,
+    recordingSoundCues: config.recordingSoundCues ?? true,
     segmentTranscribe: config.segmentTranscribe ?? true,
     previewHeight: config.previewHeight,
     tutorialCompleted: config.tutorialCompleted,

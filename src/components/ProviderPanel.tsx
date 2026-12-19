@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, GraduationCap, Pencil, SquareTerminal } from 'lucide-react';
+import { Check, GraduationCap, Pencil, Sparkles, SquareTerminal } from 'lucide-react';
 import type { ProviderWithConfig, GlobalModelConfig, AppConfig } from '../types';
 import { getProviderList, saveProviderConfig } from '../services/llm';
 import { loadConfig, saveConfig } from '../services/config';
@@ -89,15 +89,18 @@ function CloudProviderCard({ provider, isSelected, onSelect, onEdit, disabled, t
 }
 
 interface ProviderPanelProps {
+  nativeVoice?: boolean;
   /** Callback when config changes (e.g., provider selection) */
   onConfigChange?: (config: AppConfig) => void;
 }
 
-export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
+export default function ProviderPanel({ onConfigChange, nativeVoice }: ProviderPanelProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
   const [providers, setProviders] = useState<ProviderWithConfig[]>([]);
   const [globalModelConfig, setGlobalModelConfig] = useState<GlobalModelConfig | null>(null);
+  const [smart, setSmart] = useState(false);
+  const [traditional, setTraditional] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedProvider, setSelectedProvider] = useState<ProviderWithConfig | null>(null);
@@ -113,6 +116,8 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
           loadConfig(),
         ]);
         setProviders(providerResult);
+        setSmart(!!configResult.smartPolish);
+        setTraditional(configResult.outputScript === 'zh-TW');
         setGlobalModelConfig(configResult.globalModelConfig || null);
         log.info(`Loaded ${providerResult.length} providers, current provider: ${configResult.globalModelConfig?.llm?.providerId}`);
       } catch (err) {
@@ -123,6 +128,23 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
     };
     loadData();
   }, []);
+
+  const toggleSmart = async () => {
+    if (switching) return;
+    setSwitching(true);
+    try {
+      const current = await loadConfig();
+      const next = { ...current, smartPolish: !smart };
+      await saveConfig(next);
+      setSmart(next.smartPolish);
+      onConfigChange?.(next);
+    } catch (error) {
+      log.error('Could not save smart polishing preference');
+      showToast({ type: 'error', title: t('common.error'), description: String(error) });
+    } finally {
+      setSwitching(false);
+    }
+  };
 
   // Handle provider selection - check if configured first
   const handleProviderSelect = async (providerId: string) => {
@@ -216,6 +238,25 @@ export default function ProviderPanel({ onConfigChange }: ProviderPanelProps) {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {primary.map(renderCard)}
       </div>
+      {nativeVoice && (
+        <button type="button" role="switch" aria-checked={smart && !traditional}
+          aria-label={t('modelConfig.smartPolish')} aria-describedby="smart-polish-description"
+          onClick={toggleSmart} disabled={switching || traditional}
+          className="flex w-full items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 text-left hover:bg-gray-50 disabled:opacity-60">
+          <Sparkles className={smart && !traditional ? 'text-emerald-700' : 'text-gray-500'} size={18} aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-medium text-gray-900">{t('modelConfig.smartPolish')}</span>
+            <span id="smart-polish-description" className="mt-1 block text-xs leading-5 text-gray-500">
+              {t(traditional ? 'modelConfig.smartTraditional' : 'modelConfig.smartDescription')}
+            </span>
+          </span>
+          <span aria-hidden className={'flex h-6 w-11 shrink-0 items-center rounded-full p-1 transition-colors ' +
+            (smart && !traditional ? 'bg-emerald-700' : 'bg-gray-300')}>
+            <span className={'h-4 w-4 rounded-full bg-white shadow-sm transition-transform ' +
+              (smart && !traditional ? 'translate-x-5' : '')} />
+          </span>
+        </button>
+      )}
       {more.length > 0 && (
         <details open={more.some(p => p.meta.id === globalModelConfig?.llm?.providerId)}>
           <summary className="cursor-pointer text-sm text-gray-500 hover:text-gray-900">

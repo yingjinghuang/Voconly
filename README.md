@@ -54,7 +54,11 @@ Major fork-specific improvements:
 
 ### Windows setup and dictation
 
-Run the 0.8.2 installer over an existing installation. It offers an in-place update for older NSIS versions and a repair for the same version. Removal keeps personal data by default.
+Run the 0.9.0 installer over an existing installation. It offers an in-place update for older NSIS versions and a repair for the same version. Removal keeps personal data by default.
+
+Enable **Smart polish** under **AI Services** for the built-in Light Polish dictation preset. It is off by default. With Simplified Chinese output, straightforward Chinese phrases can skip the editing request. For more complex Chinese dictation, checks on numbers, weekdays, English words, negation and dictionary terms can keep the original instead of a questionable edit. These rules can miss changes or reject legitimate edits.
+
+Choose **Use original** in the floating window to stop waiting for the current built-in light edit. This does not recall a request already sent. Transcription, translation, custom prompts and file processing keep their existing behavior.
 
 ![Voconly setup on Windows](docs/setup-081-en.png)
 

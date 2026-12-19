@@ -732,6 +732,24 @@ body {
   .wave-bar.active, .status-dot { animation: none; }
 }
 
+.use-original {
+  flex: 0 0 auto;
+  margin-left: 3px;
+  padding: 3px 9px;
+  border-radius: 12px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+  color: #093d37;
+  background: #99f6d5;
+  white-space: nowrap;
+}
+.use-original:hover { background: #ceffeb; }
+.use-original:active { background: #69dfb6; }
+.use-original:disabled { opacity: .68; cursor: default; }
+
 /* After recording, center the status as a single group. */
 .centered-status {
   justify-content: center;

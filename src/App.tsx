@@ -1084,6 +1084,7 @@ function App() {
       audioDuration: number;
       isTranscribing: boolean;
       processingPhase?: 'asr' | 'polishing';
+      polishSession?: number;
       // LLM 进度相关
       llmModelId?: string;
       hasLlmProfile?: boolean;
@@ -1717,7 +1718,7 @@ function App() {
     | { kind: 'empty' }
     | { kind: 'recovery'; item: RecoveryView; duration: number }
     | { kind: 'delivered'; delivery: InputOutcome; record: HistoryRecord | null;
-        unsaved: string | null; learned: boolean; warning: string | null };
+        unsaved: string | null; learned: boolean; warning: string | null; guarded: boolean };
   const lastVoiceId = useRef(0);
   const hiddenVoiceId = useRef(0);
   const native = useNativeVoice(config?.scenes, getDefaultPresets(t), async notice => {
@@ -1765,6 +1766,7 @@ function App() {
         isTranscribing: true, skipLlm: scene?.promptType === 'noPolish' && !scene?.customPrompt,
         hasLlmProfile: polishing, llmModelId: config?.globalModelConfig?.llm?.model,
         textLen: notice.textLen, processingPhase: polishing ? 'polishing' : 'asr',
+        polishSession: polishing && notice.canUseOriginal ? id : undefined,
       });
       return;
     }
@@ -1793,6 +1795,7 @@ function App() {
         }
         if (learned) void loadConfig().then(setConfig).catch(error => log.warn(String(error)));
         reportTextDelivery(delivery, record?.content ?? unsaved ?? '');
+        if (result.guarded) showToast({ type: 'info', title: t('toast.protectedOriginal') });
         if (warning) {
           const error = warning.startsWith('uai_')
             ? t('uai.errors.' + warning, { defaultValue: t('uai.errors.uai_response') })
@@ -2160,6 +2163,7 @@ function App() {
             )}
             {activeNav === 'provider' && (
               <ProviderPanel
+                nativeVoice={native.mode === 'native'}
                 onConfigChange={(newConfig) => {
                   setConfig(newConfig);
                 }}

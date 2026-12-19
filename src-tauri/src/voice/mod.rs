@@ -1,8 +1,10 @@
 //! Native control of Windows dictation. The hook only matches configured
 //! shortcuts and admits a transition. All audio and IPC work runs elsewhere.
+mod choice;
 mod metrics;
 mod queue;
 mod session;
+mod smart;
 use std::collections::VecDeque;
 mod shortcuts;
 mod workflow;
@@ -26,6 +28,7 @@ struct Control {
     defaults: crate::llm::UserPromptPresets,
     ready_at: Option<Instant>,
     jobs: queue::Fifo<Work>,
+    choice: choice::Choice,
     latest: Option<Notice>,
     completed: VecDeque<(Notice, Receipt)>,
 }
@@ -56,6 +59,7 @@ pub struct Notice {
     elapsed_ms: u64,
     error: Option<String>,
     text_len: usize,
+    can_use_original: bool,
 }
 
 impl Notice {
@@ -68,6 +72,7 @@ impl Notice {
             elapsed_ms: 0,
             error: None,
             text_len: 0,
+            can_use_original: false,
         }
     }
 
@@ -142,6 +147,21 @@ pub fn voice_snapshot(app: AppHandle) -> Vec<Notice> {
     }
     result.extend(control.completed.iter().map(|(n, _)| n.clone()));
     result
+}
+
+#[tauri::command]
+pub fn use_voice_original(app: AppHandle, id: u64) -> bool {
+    let voice = app.state::<Controller>();
+    let Ok(mut c) = voice.0.lock() else {
+        return false;
+    };
+    if c.session.id != id || !c.choice.request(id) {
+        return false;
+    }
+    if let Some(n) = c.latest.as_mut().filter(|n| n.id == id) {
+        n.can_use_original = false;
+    }
+    true
 }
 
 #[tauri::command]
@@ -276,6 +296,7 @@ async fn drain(app: &AppHandle, first: (u64, Work)) {
         let notice = {
             let voice = app.state::<Controller>();
             let Ok(mut c) = voice.0.lock() else { return };
+            c.choice.close(id); // also disarm if the worker panicked
             next = c.jobs.finish(id);
             if c.latest.as_ref().is_some_and(|n| n.id == id) {
                 c.latest = None;

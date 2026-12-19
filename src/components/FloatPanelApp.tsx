@@ -85,6 +85,7 @@ interface FloatPanelState {
   audioDuration?: number;
   isTranscribing?: boolean;
   processingPhase?: 'asr' | 'polishing';
+  polishSession?: number | null;
   // LLM 进度相关字段
   llmModelId?: string;
   hasLlmProfile?: boolean;
@@ -340,6 +341,16 @@ export default function FloatPanelApp() {
     }
   };
 
+  const [requestedOriginal, setRequestedOriginal] = useState<number | null>(null);
+  const useOriginal = async (id: number) => {
+    setRequestedOriginal(id);
+    try {
+      await invoke<boolean>('use_voice_original', { id });
+    } catch {
+      setRequestedOriginal(current => current === id ? null : current);
+      log.warn('Could not request original transcript');
+    }
+  };
   const [state, setState] = useState<FloatPanelState>({
     visible: false,
     status: 'idle',
@@ -1685,6 +1696,8 @@ export default function FloatPanelApp() {
   const showWaveform = state.status === 'recording';
   const waveformActive = voiceDetected && state.status === 'recording';
   const showProgress = state.status === 'transcribing';
+  const originalSession = showProgress && state.processingPhase === 'polishing' && !isHiding
+    ? state.polishSession : null;
   const showRecordingControls = state.status === 'recording';
 
   // 【关键日志】渲染状态检查
@@ -1702,7 +1715,7 @@ export default function FloatPanelApp() {
   // 【新设计】状态圆点样式：
   // - 红灯：麦克风正在初始化，系统未就绪
   // - 绿灯：系统就绪，可以正常使用（录音中、转录中）
-  const actualDotClass: string = isMicrophoneInitializing ? 'unavailable' : 'ready';
+  const actualDotClass = showRecordingControls && isMicrophoneInitializing ? 'unavailable' : 'ready';
 
   // 波浪动画颜色：
   // - 灰色：麦克风正在初始化（系统未就绪）
@@ -1712,7 +1725,7 @@ export default function FloatPanelApp() {
   // 【新设计】状态文字颜色：
   // - 灰色：麦克风正在初始化（系统未就绪）
   // - 白色：系统就绪，可以正常使用
-  const statusTextClass = isMicrophoneInitializing ? 'unavailable' : 'ready';
+  const statusTextClass = actualDotClass;
 
   // 如果显示 ASR/API 错误状态，优先渲染错误状态 UI
   if (asrError.visible) {
@@ -1846,6 +1859,15 @@ export default function FloatPanelApp() {
               <span className={`status-dot ${actualDotClass}`} />
               <span className={`status-text ${statusTextClass}`} title={pendingSegment && state.status === 'recording' ? t('transcribe.status.gapHint') : displayedStatusText}>{displayedStatusText}</span>
             </div>
+            {originalSession != null && (
+              <button type="button" className="use-original"
+                disabled={requestedOriginal === originalSession}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => void useOriginal(originalSession)}
+                title={t('transcribe.status.useOriginalHint')}>
+                {t('transcribe.status.useOriginal')}
+              </button>
+            )}
             {showWaveform && <Waveform isActive={waveformActive} isUnavailable={isWaveformUnavailable} />}
             {showRecordingControls && (
               <div className="panel-actions">

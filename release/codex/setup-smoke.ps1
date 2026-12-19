@@ -102,10 +102,10 @@ Test-VoconlyPage 'install' 'Change folder|更改安装位置'
 $fixture = $hive.CreateSubKey($key)
 try {
     $fixture.SetValue('DisplayName','Voconly')
-    $fixture.SetValue('DisplayVersion','0.8.1')
+    $fixture.SetValue('DisplayVersion','0.8.2')
     $fixture.SetValue('UninstallString','fixture-only')
     $fixture.Flush()
-    Test-VoconlyPage 'upgrade' '0\.8\.1'
+    Test-VoconlyPage 'upgrade' '0\.8\.2'
     $fixture.SetValue('DisplayVersion',$Version)
     $fixture.Flush()
     Test-VoconlyPage 'repair' 'Repair Voconly|修复 Voconly'
@@ -172,7 +172,7 @@ function Assert-VoconlyRetained {
 foreach ($mode in @('update','repair')) {
     if ($mode -eq 'update') {
         $current=$hive.OpenSubKey($key,$true)
-        $current.SetValue('DisplayVersion','0.8.1')
+        $current.SetValue('DisplayVersion','0.8.2')
         $current.Dispose()
         $expected='Update Voconly|更新 Voconly'
     } else { $expected='Repair Voconly|修复 Voconly' }

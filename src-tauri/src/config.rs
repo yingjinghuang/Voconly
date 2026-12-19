@@ -529,6 +529,9 @@ pub struct AppConfig {
     /// 录音开始/结束/失败提示音（默认开启）
     #[serde(default = "default_true")]
     pub recording_sound_cues: bool,
+    /// Opt in per installation. Existing custom prompts keep their exact behavior.
+    #[serde(default)]
+    pub smart_polish: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_shortcut_hint: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -649,6 +652,7 @@ impl Default for AppConfig {
             default_microphone: None,
             check_updates: Some(true),
             recording_sound_cues: true,
+            smart_polish: false,
             show_shortcut_hint: Some(true),
             max_history_records: Some(100),
             max_recording_duration: Some(180), // 默认3分钟

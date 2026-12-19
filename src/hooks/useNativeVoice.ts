@@ -11,6 +11,7 @@ export type VoiceNotice = {
   cueAt: number | null;
   elapsedMs: number;
   textLen: number;
+  canUseOriginal: boolean;
   error: string | null;
 };
 

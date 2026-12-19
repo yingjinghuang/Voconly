@@ -784,6 +784,7 @@ pub struct FloatPanelState {
     pub audio_duration: Option<f64>,
     pub is_transcribing: Option<bool>,
     pub processing_phase: Option<String>,
+    pub polish_session: Option<u64>,
     // LLM 进度相关字段
     pub llm_model_id: Option<String>,
     pub has_llm_profile: Option<bool>,
@@ -2556,6 +2557,7 @@ fn main() {
             voice::configure_voice_shortcuts,
             voice::voice_snapshot,
             voice::take_voice_result,
+            voice::use_voice_original,
             // VAD recording commands
             prepare_recording_target,
             start_vad_recording,

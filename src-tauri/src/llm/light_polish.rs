@@ -106,6 +106,10 @@ fn day_tokens(text: &str) -> Vec<Day<'_>> {
     days
 }
 
+pub(crate) fn weekday_values(text: &str) -> Vec<u8> {
+    day_tokens(text).into_iter().map(|day| day.value).collect()
+}
+
 /// Repair spelling only when every weekday still has the same value,
 /// prefix and position in the sequence. Never guess a missing or changed date.
 pub(crate) fn restore_weekdays(source: &str, output: &mut String) -> usize {

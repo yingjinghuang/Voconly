@@ -1,7 +1,7 @@
 //! One immutable ASR snapshot, at most one model call and one insertion.
 //! The WebView displays progress and consumes a receipt. It never authorizes
 //! a second paste, even if it reloads while the provider is running.
-use super::{elapsed, metrics, Notice};
+use super::{elapsed, metrics, smart::Guard, Controller, Notice};
 use crate::{
     audio::recovery::RecoveryView,
     commands::{dictionary, llm, performance::LlmPerformanceState},
@@ -28,6 +28,7 @@ pub enum Receipt {
         unsaved: Option<String>,
         warning: Option<String>,
         learned: bool,
+        guarded: bool,
     },
 }
 
@@ -37,7 +38,7 @@ pub(super) struct Work {
     pub duration: u32,
     snapshot: crate::DictationSnapshot,
     queued_at: Instant,
-    edit: Result<Option<(String, llm::VoiceRoute)>, String>,
+    edit: Result<Option<Edit>, String>,
     #[cfg(windows)]
     target: Option<crate::text_input::windows::InputTarget>,
 }
@@ -97,11 +98,19 @@ fn prompt(
     None
 }
 
+struct Edit {
+    prompt: String,
+    route: llm::VoiceRoute,
+    builtin_light: bool,
+    guard: Option<Guard>,
+}
+
 fn scene_prompt(
     app: &AppHandle,
     scene_id: &str,
+    raw: &str,
     defaults: &UserPromptPresets,
-) -> Result<Option<(String, llm::VoiceRoute)>, String> {
+) -> Result<Option<Edit>, String> {
     let services = app.state::<AppServices>();
     let config = services.config.lock().map_err(|e| e.to_string())?;
     let Some(scene) = config.scenes.iter().find(|s| s.id == scene_id) else {
@@ -117,7 +126,34 @@ fn scene_prompt(
         config.llm_prompt_presets.as_ref(),
         defaults,
     )
-    .map(|prompt| (prompt, llm::VoiceRoute::from_config(&config))))
+    .map(|prompt| {
+        let builtin_light = crate::llm::light_polish::is_builtin(
+            &scene.prompt_type,
+            scene.custom_prompt.as_deref(),
+            &prompt,
+        );
+        // Snapshot the policy along with the provider. Never short-circuit
+        // Traditional Chinese conversion or user-edited instructions.
+        let guard = (builtin_light
+            && config.smart_polish
+            && config.output_script == "zh-CN"
+            && raw.contains(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)))
+        .then(|| {
+            let mut guard = Guard::default();
+            if config.user_dictionary.enabled {
+                for entry in &config.user_dictionary.entries {
+                    guard.remember(raw, &entry.word, &entry.aliases);
+                }
+            }
+            guard
+        });
+        Edit {
+            prompt,
+            route: llm::VoiceRoute::from_config(&config),
+            builtin_light,
+            guard,
+        }
+    }))
 }
 
 enum Output {
@@ -178,7 +214,7 @@ pub(super) fn freeze(
         .lock()
         .map_err(|e| e.to_string())?
         .take();
-    let edit = scene_prompt(app, &scene, defaults);
+    let edit = scene_prompt(app, &scene, &snapshot.text, defaults);
     if let Err(e) = crate::clear_capture_preview(app.clone()) {
         log::warn!("[Voice] Preview cleanup: {e}");
     }
@@ -194,6 +230,83 @@ pub(super) fn freeze(
     })
 }
 
+async fn edit_live(app: &AppHandle, id: u64, scene: &str, raw: &str, edit: Edit) -> (Output, bool) {
+    if edit.guard.as_ref().is_some_and(|guard| guard.skip(raw)) {
+        log::info!(target:"voconly::edit_metrics", "[SmartPolish] session={id} decision=local");
+        return (Output::Raw, false);
+    }
+    let service = match edit.route.provider.as_str() {
+        "codex" => "codex_polish_ms",
+        "uai" => "uai_polish_ms",
+        _ => "other_polish_ms",
+    };
+    let mut notice = Notice::new(id, scene.to_owned(), "polishing");
+    notice.text_len = raw.encode_utf16().count();
+    let voice = app.state::<Controller>();
+    let choice = voice.0.lock().ok().and_then(|mut c| {
+        if c.session.id != id {
+            return None;
+        }
+        notice.can_use_original = edit.builtin_light;
+        let choice = edit.builtin_light.then(|| c.choice.arm(id));
+        c.latest = Some(notice.clone());
+        choice
+    });
+    notice.send(app);
+    let start = Instant::now();
+    let request = llm::process_scene(
+        app.clone(),
+        app.state::<AppServices>(),
+        app.state::<LlmPerformanceState>(),
+        scene.to_owned(),
+        raw.to_owned(),
+        Some(edit.prompt),
+        Some((id, edit.route)),
+    );
+    let response = if let Some(mut skip) = choice {
+        // Drop the losing future. No background task owns an insertion.
+        let result = tokio::select! {
+            biased;
+            _ = &mut skip => None,
+            result = request => Some(result),
+        };
+        let clicked = voice.0.lock().is_ok_and(|mut c| {
+            if let Some(n) = c.latest.as_mut().filter(|n| n.id == id) {
+                n.can_use_original = false;
+            }
+            c.choice.close(id)
+        });
+        if clicked {
+            None
+        } else {
+            result
+        }
+    } else {
+        Some(request.await)
+    };
+    let ms = elapsed(start);
+    let Some(response) = response else {
+        observe(app, id, "polish_until_skip_ms", ms);
+        log::info!(target:"voconly::edit_metrics","[SmartPolish] session={id} decision=manual");
+        return (Output::Raw, false);
+    };
+    let resolved = resolve(response);
+    if let Output::Edited(edited) = &resolved {
+        observe(app, id, service, ms);
+        observe(app, id, "asr_to_llm_result_ms", ms);
+        if let Some(guard) = edit.guard {
+            if let Some(reason) = guard.check(raw, edited) {
+                log::info!(target:"voconly::edit_metrics","[SmartPolish] session={id} decision=protected reason={reason}");
+                return (Output::Raw, true);
+            }
+            log::info!(target:"voconly::edit_metrics","[SmartPolish] session={id} decision=edited");
+        }
+    } else {
+        observe(app, id, "asr_to_llm_failure_ms", ms);
+    }
+    (resolved, false)
+}
+
 pub(super) async fn execute(app: AppHandle, id: u64, work: Work) -> Result<Receipt, String> {
     observe(&app, id, "queue_wait_ms", elapsed(work.queued_at));
     if let Some(item) = work.snapshot.recovery {
@@ -207,39 +320,10 @@ pub(super) async fn execute(app: AppHandle, id: u64, work: Work) -> Result<Recei
         return Ok(Receipt::Empty);
     }
 
-    let output = match work.edit {
-        Err(error) => Output::Fallback(error),
-        Ok(None) => Output::Raw,
-        Ok(Some((prompt, route))) => {
-            let service = match route.provider.as_str() {
-                "codex" => "codex_polish_ms",
-                "uai" => "uai_polish_ms",
-                _ => "other_polish_ms",
-            };
-            let mut notice = Notice::new(id, work.scene.clone(), "polishing");
-            notice.text_len = raw.encode_utf16().count();
-            notice.send(&app);
-            let start = Instant::now();
-            let response = llm::process_scene(
-                app.clone(),
-                app.state::<AppServices>(),
-                app.state::<LlmPerformanceState>(),
-                work.scene.clone(),
-                raw.clone(),
-                Some(prompt),
-                Some((id, route)),
-            )
-            .await;
-            let resolved = resolve(response);
-            let ms = elapsed(start);
-            if matches!(resolved, Output::Edited(_)) {
-                observe(&app, id, service, ms);
-                observe(&app, id, "asr_to_llm_result_ms", ms);
-            } else {
-                observe(&app, id, "asr_to_llm_failure_ms", ms);
-            }
-            resolved
-        }
+    let (output, guarded) = match work.edit {
+        Err(error) => (Output::Fallback(error), false),
+        Ok(None) => (Output::Raw, false),
+        Ok(Some(edit)) => edit_live(&app, id, &work.scene, &raw, edit).await,
     };
     let (text, original, warning, metric) = match output {
         Output::Raw => (raw, None, None, "stop_to_raw_delivery_ms"),
@@ -309,6 +393,7 @@ pub(super) async fn execute(app: AppHandle, id: u64, work: Work) -> Result<Recei
         unsaved,
         warning,
         learned,
+        guarded,
     })
 }
 
