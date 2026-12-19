@@ -57,6 +57,7 @@ jobs:
             src-tauri/target
           key: ${{ runner.os }}-voconly-personal-cargo-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
           restore-keys: |
+            ${{ runner.os }}-voconly-personal-cargo-
             ${{ runner.os }}-voconly-cargo-
 
       - name: Install dependencies
@@ -133,13 +134,17 @@ jobs:
           $env:PATH = "$PWD/src-tauri/target/release;$env:PATH"
           cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib llm::providers::codex::tests -- --test-threads=1
 
+      - name: Build the native setup window
+        shell: pwsh
+        run: ./src-tauri/nsis/build-ui.ps1
+
       - name: Build Voconly installer
         run: pnpm tauri build
 
-      - name: Check install, upgrade and repair pages
+      - name: Verify setup, upgrade and repair pages and a fresh install
         if: env.CODEX_RELEASE_BUILD == 'true'
         shell: pwsh
-        timeout-minutes: 3
+        timeout-minutes: 5
         run: ./release/codex/setup-smoke.ps1 -Version "${{ steps.metadata.outputs.version }}"
 
       - name: Save setup previews

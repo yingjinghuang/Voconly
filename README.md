@@ -54,7 +54,11 @@ Major fork-specific improvements:
 
 ### Windows setup and dictation
 
-Run the 0.8.0 installer over an existing installation. It offers an in-place update for older NSIS versions and a repair for the same version. Removal keeps personal data by default. The English and Chinese wizard uses the artwork in `src-tauri/nsis`. Run `node src-tauri/nsis/artwork.mjs` to regenerate the bitmaps and setup icon.
+Run the 0.8.1 installer over an existing installation. It offers an in-place update for older NSIS versions and a repair for the same version. Removal keeps personal data by default.
+
+![Voconly setup on Windows](docs/setup-081-en.png)
+
+The signed-in Windows user gets an English or Simplified Chinese setup window. NSIS still handles installation and the registry. The window uses a statically linked Unicode x86 NSIS plug-in, independent of the x64 app. For a local Windows build, run `./src-tauri/nsis/build-ui.ps1` from PowerShell with the Visual Studio C++ x86 tools installed, then run `pnpm tauri build` in the same shell. High-contrast mode and builds without the plug-in use the standard wizard. Run `node src-tauri/nsis/artwork.mjs` to regenerate its bitmaps and setup icon.
 
 Once transcription finishes, a new recording can start while previous edits are pending. Rust keeps up to four deliveries in order, checks each original input target and offers manual recovery if focus changes. Pending tasks live in memory. Wait for them to finish before quitting. The UI can reattach without issuing a second paste.
 

@@ -80,6 +80,9 @@ Var VocHeading
 Var VocLabel
 Var VocDelete
 Var VocDeleteSelected
+Var VocCustom
+Var VocLaunchApp
+Var VocShortcut
 OutFile "${OUTFILE}"
 
 ; We don't actually use this value as default install path,
@@ -97,6 +100,12 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 
 # additional plugins
 !addplugindir "${ADDITIONALPLUGINSPATH}"
+; Use the Unicode x86 module built by build-ui.ps1. Keep the standard
+; wizard for local builds without the module and for high-contrast mode.
+!if /FileExists "$%VOCONLY_NSIS_UI%\VoconlyUI.dll"
+  !addplugindir /x86-unicode "$%VOCONLY_NSIS_UI%"
+  !define VOC_UI
+!endif
 
 ; Uninstaller signing command
 !if "${UNINSTALLERSIGNCOMMAND}" != ""
@@ -153,7 +162,9 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 
 ; Installer pages, must be ordered as they appear
 !define MUI_INSTFILESPAGE_COLORS "15253A FFFFFF"
-!define MUI_ABORTWARNING
+!ifndef VOC_UI
+  !define MUI_ABORTWARNING
+!endif
 
 ; 2. License Page (if defined)
 !if "${LICENSE}" != ""
@@ -392,7 +403,7 @@ FunctionEnd
 
  ; One overview for setup, repair and in-place updates. Only a new
 ; installation exposes the separate, validated destination picker.
-Page custom VocSetup
+Page custom VocSetup VocLeave
 Function VocSetup
   Call SkipIfPassive
   StrCpy $VocBrowse 0
@@ -400,6 +411,14 @@ Function VocSetup
   nsDialogs::Create 1018
   Pop $0
   ${IfThen} $0 == error ${|} Abort ${|}
+  !ifdef VOC_UI
+    VoconlyUI::Page /NOUNLOAD "$VocMode" "$LANGUAGE" "${VERSION}" "$VocOld" "$INSTDIR"
+    Pop $VocCustom
+    ${If} $VocCustom == 1
+      nsDialogs::Show
+      Return
+    ${EndIf}
+  !endif
   SetCtlColors $0 0F172A FFFFFF
   ; For the current-user bundle this is the first visible page.
   !if "${LICENSE}" == ""
@@ -448,6 +467,17 @@ Function VocSetup
   nsDialogs::Show
 FunctionEnd
 
+Function VocLeave
+  !ifdef VOC_UI
+    ${If} $VocCustom == 1
+      VoconlyUI::Read /NOUNLOAD
+      Pop $INSTDIR
+      Pop $0
+      Pop $1
+    ${EndIf}
+  !endif
+FunctionEnd
+
 Function VocChangeDir
   Pop $0
   StrCpy $VocBrowse 1
@@ -475,6 +505,13 @@ Var AppStartMenuFolder
 
 ; 7. Progress and completion
 Function VocProgress
+  !ifdef VOC_UI
+    ${If} $VocCustom == 1
+      VoconlyUI::Page /NOUNLOAD "progress" "$LANGUAGE" "${VERSION}" "$VocOld" "$INSTDIR"
+      Pop $0
+      Return
+    ${EndIf}
+  !endif
   ${If} $VocMode == "upgrade"
     !insertmacro MUI_HEADER_TEXT "$(VocUpdating)" "$(VocProgressHint)"
   ${Else}
@@ -483,6 +520,31 @@ Function VocProgress
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW VocProgress
 !insertmacro MUI_PAGE_INSTFILES
+
+!ifdef VOC_UI
+Page custom VocReadyPage VocReadyLeave
+Function VocReadyPage
+  ${IfThen} $VocCustom != 1 ${|} Abort ${|}
+  nsDialogs::Create 1018
+  Pop $0
+  ${IfThen} $0 == error ${|} Abort ${|}
+  VoconlyUI::Page /NOUNLOAD "finish" "$LANGUAGE" "${VERSION}" "$VocOld" "$INSTDIR"
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+
+Function VocReadyLeave
+  VoconlyUI::Read /NOUNLOAD
+  Pop $0
+  Pop $VocShortcut
+  Pop $VocLaunchApp
+FunctionEnd
+!endif
+
+Function VocFallbackFinish
+  ${IfThen} $VocCustom == 1 ${|} Abort ${|}
+  Call SkipIfPassive
+FunctionEnd
 
 !define MUI_FINISHPAGE_TITLE "$(VocReady)"
 !define MUI_FINISHPAGE_TEXT "$(VocStart)"
@@ -494,7 +556,7 @@ FunctionEnd
 ; Show run app after installation.
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE VocFallbackFinish
 !insertmacro MUI_PAGE_FINISH
 
 Function RunMainBinary
@@ -510,6 +572,14 @@ Function un.VocConfirm
   nsDialogs::Create 1018
   Pop $0
   ${IfThen} $0 == error ${|} Abort ${|}
+  !ifdef VOC_UI
+    VoconlyUI::Page /NOUNLOAD "remove" "$LANGUAGE" "${VERSION}" "" "$INSTDIR"
+    Pop $VocCustom
+    ${If} $VocCustom == 1
+      nsDialogs::Show
+      Return
+    ${EndIf}
+  !endif
   SetCtlColors $0 111827 FFFFFF
   ${NSD_CreateLabel} 8u 9u 95% 36u "$(VocRemoveNote)"
   Pop $1
@@ -524,11 +594,41 @@ Function un.VocConfirm
   nsDialogs::Show
 FunctionEnd
 Function un.VocConfirmLeave
+  !ifdef VOC_UI
+    ${If} $VocCustom == 1
+      VoconlyUI::Read /NOUNLOAD
+      Pop $0
+      Pop $VocDeleteSelected
+      Pop $1
+      Return
+    ${EndIf}
+  !endif
   ${NSD_GetState} $VocDelete $VocDeleteSelected
 FunctionEnd
 
 ; 2. Uninstalling Page
+!ifdef VOC_UI
+Function un.VocProgress
+  ${If} $VocCustom == 1
+    VoconlyUI::Page /NOUNLOAD "removing" "$LANGUAGE" "${VERSION}" "" "$INSTDIR"
+    Pop $0
+  ${EndIf}
+FunctionEnd
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.VocProgress
+!endif
 !insertmacro MUI_UNPAGE_INSTFILES
+!ifdef VOC_UI
+UninstPage custom un.VocFinish
+Function un.VocFinish
+  ${IfThen} $VocCustom != 1 ${|} Abort ${|}
+  nsDialogs::Create 1018
+  Pop $0
+  ${IfThen} $0 == error ${|} Abort ${|}
+  VoconlyUI::Page /NOUNLOAD "removed" "$LANGUAGE" "${VERSION}" "" "$INSTDIR"
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+!endif
 
 ;Languages
 {{#each languages}}
@@ -849,13 +949,19 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-  ; Auto close this page for passive mode
+  ; Advance the custom UI directly from progress to its completion page.
   ${If} $PassiveMode = 1
+  ${OrIf} $VocCustom = 1
     SetAutoClose true
   ${EndIf}
 SectionEnd
 
 Function .onInstSuccess
+  ${If} $VocCustom == 1
+    ${IfThen} $VocShortcut == 1 ${|} Call CreateOrUpdateDesktopShortcut ${|}
+    ${IfThen} $VocLaunchApp == 1 ${|} Call RunMainBinary ${|}
+    Return
+  ${EndIf}
   ; Check for `/R` flag only in silent and passive installers because
   ; GUI installer has a toggle for the user to (re)start the app
   ${If} $PassiveMode = 1
@@ -1005,8 +1111,9 @@ Section Uninstall
     !insertmacro NSIS_HOOK_POSTUNINSTALL
   !endif
 
-  ; Auto close if passive mode or updating
+  ; Interactive custom uninstall has its own completion page.
   ${If} $PassiveMode = 1
+  ${OrIf} $VocCustom = 1
   ${OrIf} $UpdateMode = 1
     SetAutoClose true
   ${EndIf}
