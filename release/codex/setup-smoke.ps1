@@ -141,3 +141,56 @@ $binary = $installed.GetValue('MainBinaryName')
 $installed.Dispose()
 if (!(Test-Path (Join-Path $folder $binary))) {throw 'App missing'}
 Write-Host "Verified Windows installation and finish page for $Version"
+
+# Walk the in-place update and repair paths with a sentinel in the same data
+# folder that is kept by default on removal. No real app data is present.
+$sentinel = Join-Path $folder 'User Data\setup-retention-fixture.txt'
+'keep-this' | Set-Content -LiteralPath $sentinel
+function Assert-VoconlyRetained {
+    if ((Get-Content -LiteralPath $sentinel -ErrorAction Stop) -ne 'keep-this') {
+        throw 'User data did not survive the operation'
+    }
+}
+foreach ($mode in @('update','repair')) {
+    if ($mode -eq 'update') {
+        $current=$hive.OpenSubKey($key,$true)
+        $current.SetValue('DisplayVersion','0.8.0')
+        $current.Dispose()
+        $expected='Update Voconly|更新 Voconly'
+    } else { $expected='Repair Voconly|修复 Voconly' }
+    $proc = Start-Process -FilePath $exe.FullName -PassThru
+    try {
+        $labels = Wait-VoconlyLabels $proc $expected
+        if (!$labels.Contains($folder)) { throw "Unexpected location during $mode" }
+        Invoke-VoconlyControl $proc 8101
+        $null = Wait-VoconlyLabels $proc 'Open Voconly|打开 Voconly'
+        Invoke-VoconlyControl $proc 8106
+        if (!$proc.WaitForExit(8000) -or $proc.ExitCode -ne 0) { throw "Error during $mode" }
+    } finally {
+        if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
+        $proc.Dispose()
+    }
+    $current=$hive.OpenSubKey($key)
+    if (!$current -or $current.GetValue('DisplayVersion') -ne $Version) {throw "Version not restored after $mode"}
+    $current.Dispose()
+    Assert-VoconlyRetained
+    Write-Host "Verified data retention on $mode"
+}
+# Running a copy with the NSIS _?= parameter keeps the window on the
+# process we started, so the test cannot click any other application's UI.
+$copy = Join-Path $env:RUNNER_TEMP 'voconly-remove-fixture.exe'
+Copy-Item -LiteralPath (Join-Path $folder 'uninstall.exe') -Destination $copy
+$proc=Start-Process -FilePath $copy -ArgumentList "_?=$folder" -PassThru
+try {
+    $null=Wait-VoconlyLabels $proc 'Remove Voconly|卸载 Voconly'
+    Invoke-VoconlyControl $proc 8101
+    $null=Wait-VoconlyLabels $proc 'Voconly removed|已卸载 Voconly'
+    Invoke-VoconlyControl $proc 8101
+    if (!$proc.WaitForExit(8000) -or $proc.ExitCode -ne 0) {throw 'Uninstaller did not exit cleanly'}
+} finally {
+    if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
+    $proc.Dispose()
+}
+if (Test-Path -LiteralPath (Join-Path $folder $binary)) {throw 'App was not removed'}
+Assert-VoconlyRetained
+Write-Host 'Verified uninstall and default data retention'
