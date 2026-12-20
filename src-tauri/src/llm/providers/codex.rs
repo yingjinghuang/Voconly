@@ -918,47 +918,45 @@ impl CodexProvider {
 
     #[cfg(target_os = "macos")]
     fn command() -> Command {
-        if let Some(explicit) = std::env::var_os("CODEX_CLI_PATH") {
-            let path = PathBuf::from(explicit);
-            if path.is_file() {
-                return Command::new(path);
+        use std::os::unix::fs::PermissionsExt;
+        // Dock-launched apps don't normally inherit Homebrew or nvm's PATH.
+        let mut candidates: Vec<PathBuf> = std::env::var_os("CODEX_CLI_PATH")
+            .map(PathBuf::from).into_iter().collect();
+        let home = dirs::home_dir();
+        for dir in [Some(PathBuf::from("/Applications")), home.as_ref().map(|h| h.join("Applications"))]
+            .into_iter().flatten()
+        {
+            for product in ["ChatGPT.app", "Codex.app"] {
+                let resources = dir.join(product).join("Contents/Resources");
+                candidates.push(resources.join("codex-cli/CodexCLI.app/Contents/MacOS/codex"));
+                candidates.push(resources.join("codex"));
             }
         }
-
-        // Prefer binaries bundled by the current ChatGPT/Codex desktop apps before
-        // looking at shell package managers. GUI apps do not always inherit PATH.
-        let mut candidates = vec![
-            PathBuf::from(
-                "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-            ),
-            PathBuf::from("/Applications/ChatGPT.app/Contents/Resources/codex"),
-            PathBuf::from(
-                "/Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-            ),
-            PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"),
-            PathBuf::from("/opt/homebrew/bin/codex"),
-            PathBuf::from("/usr/local/bin/codex"),
-        ];
-
-        if let Some(home) = dirs::home_dir() {
-            candidates.push(home.join(".local/bin/codex"));
-            candidates.push(home.join(".volta/bin/codex"));
-            candidates.push(home.join(".bun/bin/codex"));
-            candidates.push(home.join(".npm-global/bin/codex"));
-
+        let mut bins = vec![PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")];
+        if let Some(home) = home {
+            for path in [".local/bin", ".volta/bin", ".bun/bin", ".npm-global/bin"] {
+                bins.push(home.join(path));
+            }
             if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
-                for entry in entries.flatten() {
-                    candidates.push(entry.path().join("bin/codex"));
-                }
+                let mut versions: Vec<_> = entries.flatten().map(|e| e.path().join("bin")).collect();
+                versions.sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
+                bins.extend(versions);
             }
         }
-
-        let program = candidates
-            .into_iter()
-            .find(|path| path.is_file())
+        bins.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|p| p.is_absolute()));
+        candidates.extend(bins.iter().map(|dir| dir.join("codex")));
+        let program = candidates.into_iter().find(|p| p.is_absolute() && p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
             .unwrap_or_else(|| PathBuf::from("codex"));
-
-        Command::new(program)
+        let mut cmd = Command::new(&program);
+        if let Some(dir) = program.parent().filter(|p| p.is_absolute()) {
+            bins.insert(0, dir.to_owned());
+        }
+        if let Ok(path) = std::env::join_paths(bins) {
+            cmd.env("PATH", path);
+        }
+        cmd
     }
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]

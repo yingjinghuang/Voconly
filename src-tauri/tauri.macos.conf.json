@@ -1,0 +1,12 @@
+{
+  "productName": "Voconly Personal",
+  "identifier": "com.yingjinghuang.voconly",
+  "bundle": {
+    "targets": ["app"],
+    "macOS": {
+      "minimumSystemVersion": "15.0",
+      "signingIdentity": "-",
+      "entitlements": "./entitlements.plist"
+    }
+  }
+}

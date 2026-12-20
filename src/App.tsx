@@ -44,7 +44,7 @@ import PermissionModal from './components/PermissionModal';
 import AccessibilityBanner from './components/AccessibilityBanner';
 import DownloadErrorDialog from './components/DownloadErrorDialog';
 import DeliveryRecoveryBanner from './components/DeliveryRecoveryBanner';
-import { checkAccessibilityPermission, requestAccessibilityPermission, resetInputMonitoringPermission } from './services/permissions';
+import { checkAccessibilityPermission, requestAccessibilityPermission, requestInputMonitoringPermission } from './services/permissions';
 import { eventManager } from './services/eventManager';
 
 // 创建日志记录器
@@ -377,26 +377,6 @@ function App() {
       }
     }
   }, [config?.tutorialCompleted, permissionChecked, checkMicPermission, checkAccessibility, showConfigResetNotice, showToast, t]);
-
-  // Check signature change on startup (macOS only)
-  // Detects if app signature changed (ad-hoc signing), clears old permission entries
-  useEffect(() => {
-    const checkSignature = async () => {
-      try {
-        // Delay 2 seconds to not block startup
-        await new Promise(resolve => setTimeout(resolve, 2000));
-
-        const changed = await invoke<boolean>('check_signature_changed');
-        if (changed) {
-          log.info('[Signature] App signature changed, old permission entries cleared');
-        }
-      } catch (error) {
-        log.error('Signature check failed: ' + String(error));
-      }
-    };
-
-    checkSignature();
-  }, []);
 
   // Keep a ref to the recorder for use in callbacks (avoids closure stale state)
   const nativeActiveRef = useRef(false);
@@ -1794,6 +1774,9 @@ function App() {
           showToast({ type: 'warning', title: t('toast.historyWriteFailed') });
         }
         if (learned) void loadConfig().then(setConfig).catch(error => log.warn(String(error)));
+        if (delivery.reason === 'ACCESSIBILITY_DENIED') {
+          window.dispatchEvent(new CustomEvent('voconly:accessibility-denied'));
+        }
         reportTextDelivery(delivery, record?.content ?? unsaved ?? '');
         if (result.guarded) showToast({ type: 'info', title: t('toast.protectedOriginal') });
         if (warning) {
@@ -2378,24 +2361,15 @@ function App() {
       )}
 
       {/* Keyhook Permission Banner (macOS Input Monitoring) */}
-      {showKeyhookBanner && (
+      {showKeyhookBanner && !showAccessibilityBanner && (
         <AccessibilityBanner
           mode="keyhook"
           onAuthorize={async () => {
-            // 输入监控权限需要先有辅助功能权限
-            const axGranted = await checkAccessibilityPermission();
-            if (!axGranted) {
-              // 辅助功能未授权，显示辅助功能横幅
-              setShowKeyhookBanner(false);
-              setShowAccessibilityBanner(true);
-              return;
-            }
-            // 重置输入监控条目，然后重启键盘监听触发授权引导
-            await resetInputMonitoringPermission();
+            await requestInputMonitoringPermission();
             try {
               const { commands } = await import('@tauri-keyhook');
               await commands.startListen();
-              log.info('Keyhook restarted after resetting input monitoring');
+              log.info('Keyhook restarted after requesting input monitoring');
               // 用户将在系统设置中授权，返回应用后会触发窗口焦点事件
               // 焦点事件会检查权限状态并显示重启对话框
             } catch (err) {

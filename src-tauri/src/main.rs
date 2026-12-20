@@ -18,10 +18,8 @@ use tauri::{
     WebviewWindow,
 };
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use arboard::Clipboard;
-#[cfg(target_os = "macos")]
-use enigo::{Enigo, Key, Keyboard, Settings};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_log::{Builder, RotationStrategy, Target, TargetKind};
 
@@ -88,11 +86,11 @@ struct AppState {
     is_recording: Mutex<bool>,
     // 最近一次录音链路诊断，便于复制给维护者定位问题。
     last_recording_diagnostic: Mutex<RecordingDiagnostic>,
-    // Windows: lock the exact editor target that was focused when recording began.
+    // Keep the editor target that was focused when recording began.
     // Delivery later uses this target instead of blindly pasting into whatever is
     // focused after transcription/LLM processing.
-    #[cfg(windows)]
-    recording_input_target: Mutex<Option<text_input::windows::InputTarget>>,
+    #[cfg(any(windows, target_os = "macos"))]
+    recording_input_target: Mutex<Option<text_input::InputTarget>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -370,83 +368,6 @@ fn is_terminal_window() -> bool {
 
 /// Detect if the current foreground application is a terminal on macOS
 /// Uses NSWorkspace to get the frontmost application's bundle identifier
-#[cfg(target_os = "macos")]
-fn is_terminal_window() -> bool {
-    use cocoa::foundation::NSString;
-    use objc::{class, msg_send, sel, sel_impl};
-    use objc::runtime::Object;
-
-    unsafe {
-        // Get NSWorkspace shared instance
-        let workspace: *mut Object = msg_send![class!(NSWorkspace), sharedWorkspace];
-        if workspace.is_null() {
-            info!("[is_terminal_window] Failed to get NSWorkspace");
-            return false;
-        }
-
-        // Get the frontmost application (NSRunningApplication)
-        let frontmost_app: *mut Object = msg_send![workspace, frontmostApplication];
-        if frontmost_app.is_null() {
-            info!("[is_terminal_window] No frontmost application");
-            return false;
-        }
-
-        // Get bundle identifier (NSString)
-        let bundle_id: *mut Object = msg_send![frontmost_app, bundleIdentifier];
-        if bundle_id.is_null() {
-            info!("[is_terminal_window] No bundle identifier");
-            return false;
-        }
-
-        // Convert to Rust string
-        let bundle_str = NSString::UTF8String(bundle_id);
-        if bundle_str.is_null() {
-            return false;
-        }
-
-        let c_str = std::ffi::CStr::from_ptr(bundle_str);
-        let bundle_id_str = c_str.to_string_lossy().to_lowercase();
-
-        // macOS terminal bundle identifiers
-        let terminal_bundles = [
-            "com.apple.terminal",         // macOS Terminal.app
-            "com.googlecode.iterm2",      // iTerm2
-            "io.alacritty",               // Alacritty
-            "com.github.wez.wezterm",     // WezTerm
-            "dev.warp.warp-stable",       // Warp
-            "com.mitchellh.ghostty",      // Ghostty
-            "org.hammerspoon.Hammerspoon",// Hammerspoon (often used with terminal)
-            "com.kovidgoyal.kitty",       // Kitty
-            "net.kovidgoyal.kitty",       // Kitty (alternative)
-            "com.github.alacritty",       // Alacritty (alternative)
-            "org.vim.macvim",             // MacVim (terminal-like)
-            "com.apple.dt.Xcode",         // Xcode (has terminal)
-        ];
-
-        for terminal_bundle in terminal_bundles {
-            if bundle_id_str.contains(terminal_bundle) {
-                info!(
-                    "[is_terminal_window] Detected terminal by bundle: {}",
-                    bundle_id_str
-                );
-                return true;
-            }
-        }
-
-        info!(
-            "[is_terminal_window] Not a terminal. Bundle: {}",
-            bundle_id_str
-        );
-        false
-    }
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn is_terminal_window() -> bool {
-    // On other platforms (Linux, etc.), default to Ctrl+V
-    false
-}
-
 #[tauri::command]
 async fn get_registered_shortcuts(app: AppHandle) -> Result<Vec<String>, String> {
     if let Some(state) = app.try_state::<AppState>() {
@@ -457,49 +378,19 @@ async fn get_registered_shortcuts(app: AppHandle) -> Result<Vec<String>, String>
     Ok(Vec::new())
 }
 
-/// 检查辅助功能权限，如果未授权则自动清理老版本的授权条目
-/// （macOS 查询 AX 信任状态，不弹任何系统弹窗；Windows 恒为 true）
-///
-/// 清理逻辑：如果当前未授权，说明列表中的记录（如果有）是无效的，
-/// 可以安全清理，让用户重新授权。
 #[tauri::command]
-fn check_accessibility_permission(app: AppHandle) -> bool {
-    let identifier = app.config().identifier.clone();
-    let trusted = permissions::ax_is_trusted(false);
-    info!("[Permissions] check_accessibility_permission: ax_is_trusted(false) = {}, identifier = {}", trusted, identifier);
-
-    if trusted {
-        return true;
-    }
-
-    // 未授权 → 清理老条目（包括用户拒绝的记录）
-    // 这不会影响用户的选择权，只是让列表更干净
-    info!("[Permissions] Not trusted, clearing old entries");
-    permissions::reset_tcc_service("Accessibility", &identifier);
-    false
+fn check_accessibility_permission() -> bool {
+    permissions::ax_is_trusted(false)
 }
 
-/// 请求辅助功能权限：清理失效的授权条目并触发系统重新注册（仅 macOS 有效），
-/// 用户在系统设置里拨动开关即可，无需手动删除旧条目
 #[tauri::command]
-fn request_accessibility_permission(app: AppHandle) -> bool {
-    permissions::request_accessibility(&app.config().identifier)
+fn request_accessibility_permission() -> bool {
+    permissions::ax_is_trusted(true)
 }
 
-/// 重置输入监控权限条目（仅 macOS 有效）。
-/// 重置后需要调用 keyhook 的 startListen 来触发授权引导。
-/// 注意：调用此函数前应先确认辅助功能权限已授权。
 #[tauri::command]
-fn reset_input_monitoring_permission(app: AppHandle) {
-    permissions::reset_input_monitoring(&app.config().identifier);
-}
-
-/// 检查应用签名是否变化（仅 macOS 有效）。
-/// 签名变化时，会自动清理旧的授权条目。
-/// 返回 true 表示签名变化（已执行清理）。
-#[tauri::command]
-fn check_signature_changed() -> bool {
-    permissions::check_signature_changed()
+fn request_input_monitoring_permission() -> bool {
+    permissions::request_input_monitoring()
 }
 
 #[cfg(windows)]
@@ -572,160 +463,31 @@ async fn insert_for_target(
     }).await.map_err(|error| error.to_string())?
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 #[tauri::command]
 async fn simulate_input(app: AppHandle, text: String) -> Result<text_input::InputOutcome, String> {
-    let start_time = std::time::Instant::now();
-    let thread_id = std::thread::current().id();
-    info!(
-        "[simulate_input] START - {} characters, thread_id: {:?}",
-        text.chars().count(),
-        thread_id
-    );
+    let saved = app.state::<AppState>().recording_input_target.lock().map_err(|e| e.to_string())?.take();
+    insert_for_target(app, text, saved, false, None).await
+}
 
-    // Acquire clipboard lock to serialize access (Windows clipboard is single-access)
-    let app_state = app.state::<AppState>();
-    let clipboard_guard = app_state.clipboard_lock.lock().map_err(|e| {
-        error!("[simulate_input] FAILED to acquire clipboard lock: {}", e);
-        format!("Failed to acquire clipboard lock: {}", e)
-    })?;
-    info!(
-        "[simulate_input] Clipboard lock acquired, thread_id: {:?}",
-        thread_id
-    );
+#[cfg(target_os = "macos")]
+async fn insert_for_target(
+    app: AppHandle, text: String, saved: Option<text_input::InputTarget>,
+    require_original: bool, _session: Option<u64>,
+) -> Result<text_input::InputOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _guard = state.clipboard_lock.lock().map_err(|e| e.to_string())?;
+        text_input::macos::insert_text(&text, saved, require_original)
+    }).await.map_err(|e| e.to_string())?
+}
 
-    // Use clipboard paste for instant text input
-    // 1. Create clipboard and save current content
-    let mut clipboard = Clipboard::new().map_err(|e| {
-        error!("[simulate_input] FAILED to create clipboard: {}", e);
-        format!("Failed to access clipboard: {}", e)
-    })?;
-
-    let old_clipboard = clipboard.get_text().ok();
-    info!(
-        "[simulate_input] Old clipboard content: {} chars",
-        old_clipboard.as_ref().map(|s| s.len()).unwrap_or(0)
-    );
-
-    // 2. Set text to clipboard
-    clipboard.set_text(&text).map_err(|e| {
-        error!("[simulate_input] FAILED to set clipboard text: {}", e);
-        format!("Failed to set clipboard text: {}", e)
-    })?;
-    info!("[simulate_input] Clipboard text set successfully");
-
-    // 3. Detect if current foreground window is a terminal/CMD
-    // In terminals, Ctrl+V doesn't work, so we need Shift+Insert
-    let is_terminal = is_terminal_window();
-    info!("[simulate_input] Is terminal window: {}", is_terminal);
-
-    // 4. Create enigo instance and simulate keystrokes
-    // On macOS, both Enigo::new() and key() must run on main thread
-    #[cfg(target_os = "macos")]
-    {
-        use dispatch2::DispatchQueue;
-        use std::sync::{Arc, Mutex};
-
-        info!("[simulate_input] Using Cmd+V for macOS");
-
-        // exec_sync doesn't support return values, use Arc<Mutex> to pass errors
-        let error_msg = Arc::new(Mutex::new(None::<String>));
-        let error_msg_clone = error_msg.clone();
-
-        DispatchQueue::main().exec_sync(move || {
-            // 关闭 enigo 内置的系统授权弹窗：无权限时不再每次转录都弹系统窗，
-            // 而是返回结构化错误，由前端做一次性引导（文字已写入剪贴板，可手动 ⌘V）
-            let settings = Settings {
-                open_prompt_to_get_permissions: false,
-                ..Settings::default()
-            };
-            let mut enigo = match Enigo::new(&settings) {
-                Ok(e) => e,
-                Err(enigo::NewConError::NoPermission) => {
-                    error!("[simulate_input] macOS accessibility permission denied; text kept in clipboard");
-                    *error_msg_clone.lock().unwrap() = Some("ACCESSIBILITY_DENIED".to_string());
-                    return;
-                }
-                Err(e) => {
-                    error!("[simulate_input] FAILED to create enigo instance: {}", e);
-                    *error_msg_clone.lock().unwrap() = Some(format!("Failed to create enigo instance: {}", e));
-                    return;
-                }
-            };
-
-            if let Err(e) = enigo.key(Key::Meta, enigo::Direction::Press) {
-                error!("[simulate_input] FAILED to press Meta: {}", e);
-                *error_msg_clone.lock().unwrap() = Some(format!("Failed to press Meta: {}", e));
-                return;
-            }
-
-            std::thread::sleep(std::time::Duration::from_millis(30));
-
-            if let Err(e) = enigo.key(Key::Unicode('v'), enigo::Direction::Click) {
-                error!("[simulate_input] FAILED to click V: {}", e);
-                *error_msg_clone.lock().unwrap() = Some(format!("Failed to click V: {}", e));
-                return;
-            }
-
-            std::thread::sleep(std::time::Duration::from_millis(30));
-
-            if let Err(e) = enigo.key(Key::Meta, enigo::Direction::Release) {
-                error!("[simulate_input] FAILED to release Meta: {}", e);
-                *error_msg_clone.lock().unwrap() = Some(format!("Failed to release Meta: {}", e));
-                return;
-            }
-        });
-
-        // Check if any error occurred
-        if let Some(err) = error_msg.lock().unwrap().take() {
-            return Err(err);
-        }
-        info!("[simulate_input] Paste operation completed");
-    }
-
-    // 4. Restore old clipboard content after a delay
-    if let Some(old_text) = old_clipboard {
-        std::thread::sleep(std::time::Duration::from_millis(300));
-
-        // Check if clipboard content has changed (user may have copied something else)
-        match clipboard.get_text() {
-            Ok(current_text) => {
-                // Only restore if the clipboard still contains what we pasted
-                if current_text == text {
-                    match clipboard.set_text(&old_text) {
-                        Ok(()) => info!("[simulate_input] Clipboard restored to previous content"),
-                        Err(e) => warn!(
-                            "[simulate_input] WARNING: Failed to restore clipboard: {}",
-                            e
-                        ),
-                    }
-                }
-            }
-            Err(e) => {
-                warn!(
-                    "[simulate_input] WARNING: Could not read clipboard for restore check: {}",
-                    e
-                );
-            }
-        }
-    }
-
-    // Explicitly drop clipboard before releasing lock
-    drop(clipboard);
-
-    // Release clipboard lock
-    drop(clipboard_guard);
-    info!(
-        "[simulate_input] Clipboard lock released, thread_id: {:?}",
-        thread_id
-    );
-
-    let elapsed = start_time.elapsed();
-    info!(
-        "[simulate_input] END - SUBMITTED (unverified), total time: {}ms",
-        elapsed.as_millis()
-    );
-    Ok(text_input::InputOutcome::new(text_input::InputStatus::Submitted, "keyboard", None, false))
+#[cfg(not(any(windows, target_os = "macos")))]
+#[tauri::command]
+async fn simulate_input(_app: AppHandle, text: String) -> Result<text_input::InputOutcome, String> {
+    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+    clipboard.set_text(text).map_err(|e| e.to_string())?;
+    Ok(text_input::InputOutcome::new(text_input::InputStatus::NotSubmitted, "clipboard", None, true))
 }
 
 #[tauri::command]
@@ -1382,7 +1144,7 @@ async fn enable_autostart() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let plist_path = dirs::home_dir()
-            .map(|p| p.join("Library/LaunchAgents/com.voconly.desktop.plist"))
+            .map(|p| p.join("Library/LaunchAgents/com.yingjinghuang.voconly.plist"))
             .ok_or("无法获取用户主目录")?;
 
         let exe_path = std::env::current_exe()
@@ -1394,7 +1156,7 @@ async fn enable_autostart() -> Result<(), String> {
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.voconly.desktop</string>
+    <string>com.yingjinghuang.voconly</string>
     <key>ProgramArguments</key>
     <array>
         <string>{}</string>
@@ -1405,7 +1167,7 @@ async fn enable_autostart() -> Result<(), String> {
     <false/>
 </dict>
 </plist>"#,
-            exe_path.display()
+            exe_path.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
         );
 
         // 确保 LaunchAgents 目录存在
@@ -1450,7 +1212,7 @@ async fn disable_autostart() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let plist_path = dirs::home_dir()
-            .map(|p| p.join("Library/LaunchAgents/com.voconly.desktop.plist"))
+            .map(|p| p.join("Library/LaunchAgents/com.yingjinghuang.voconly.plist"))
             .ok_or("无法获取用户主目录")?;
 
         if plist_path.exists() {
@@ -1483,7 +1245,7 @@ async fn is_autostart_enabled() -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
         let plist_path = dirs::home_dir()
-            .map(|p| p.join("Library/LaunchAgents/com.voconly.desktop.plist"))
+            .map(|p| p.join("Library/LaunchAgents/com.yingjinghuang.voconly.plist"))
             .ok_or("无法获取用户主目录")?;
 
         return Ok(plist_path.exists());
@@ -1507,10 +1269,11 @@ fn prepare_recording_target(app: AppHandle) -> Result<serde_json::Value, String>
 }
 
 fn capture_recording_target(app: AppHandle) -> Result<bool, String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
+        #[cfg(windows)]
         text_input::windows::cancel_correction_watch();
-        let captured = text_input::windows::InputTarget::capture().ok();
+        let captured = text_input::InputTarget::capture().ok();
         let state = app.state::<AppState>();
         let mut target = state
             .recording_input_target
@@ -1526,7 +1289,7 @@ fn capture_recording_target(app: AppHandle) -> Result<bool, String> {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = app;
         Ok(false)
@@ -1960,8 +1723,9 @@ async fn cancel_recording(app: AppHandle) -> Result<(), String> {
 
 fn discard_capture(app: AppHandle) -> Result<(), String> {
     info!("[Capture] Cancelling VAD recording...");
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
+        #[cfg(windows)]
         text_input::windows::cancel_correction_watch();
         if let Ok(mut target) = app.state::<AppState>().recording_input_target.lock() {
             *target = None;
@@ -2490,7 +2254,7 @@ fn main() {
                 message: "No recording attempt yet".to_string(),
                 timings: std::collections::BTreeMap::new(),
             }),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             recording_input_target: Mutex::new(None),
         })
         .manage(voice::Controller::default())
@@ -2535,8 +2299,7 @@ fn main() {
             simulate_input,
             check_accessibility_permission,
             request_accessibility_permission,
-            reset_input_monitoring_permission,
-            check_signature_changed,
+            request_input_monitoring_permission,
             load_config,
             save_config,
             get_model_storage_path,
@@ -2831,13 +2594,17 @@ fn main() {
 
             // Build tray and store in app state
             // 使用 include_image! 加载高质量 ICO 图标（包含所有尺寸）
+            #[cfg(target_os = "macos")]
+            let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
+                .expect("Failed to load menu bar icon");
+            #[cfg(not(target_os = "macos"))]
             let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.ico"))
                 .expect("Failed to load tray icon");
 
             let built_tray = TrayIconBuilder::new()
                 .icon(tray_icon)
                 .menu(&menu)
-                .show_menu_on_left_click(false)
+                .show_menu_on_left_click(cfg!(target_os = "macos"))
                 .on_menu_event(move |app, event| {
                     let event_id = event.id.as_ref();
                     // Check if it's a scene shortcut
@@ -2882,6 +2649,7 @@ fn main() {
                     }
                 })
                 .on_tray_icon_event(move |tray, event| {
+                    if cfg!(target_os = "macos") { return; }
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,

@@ -13,6 +13,10 @@ pub use windows::install_shortcut_filter;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(test, target_os = "macos"))]
+mod mac_keys;
+#[cfg(target_os = "macos")]
+pub use macos::install_shortcut_filter;
 
 /// 键盘事件 payload
 #[derive(Clone, serde::Serialize)]

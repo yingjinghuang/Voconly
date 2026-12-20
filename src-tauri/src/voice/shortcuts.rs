@@ -44,7 +44,13 @@ fn normalize(key: &str) -> String {
         "rightctrl" => "RightCtrl",
         "leftshift" => "LeftShift",
         "rightshift" => "RightShift",
+        #[cfg(target_os = "macos")]
+        "leftalt" => "LeftOption",
+        #[cfg(target_os = "macos")]
+        "rightalt" => "RightOption",
+        #[cfg(not(target_os = "macos"))]
         "leftalt" => "LeftAlt",
+        #[cfg(not(target_os = "macos"))]
         "rightalt" => "RightAlt",
         "leftwin" | "leftwindows" => "LeftWindows",
         "rightwin" | "rightwindows" => "RightWindows",
@@ -104,6 +110,12 @@ impl Matcher {
     }
 
     pub fn key(&mut self, key: &str, down: bool, now: Instant) -> Decision {
+        #[cfg(target_os = "macos")]
+        let key = match key {
+            "RightAlt" => "RightOption",
+            "LeftAlt" => "LeftOption",
+            _ => key,
+        };
         let mut result = Decision::default();
         if !down {
             self.held.remove(key);
@@ -203,6 +215,28 @@ mod tests {
             assert_eq!(hits, trace.hits, "{}", trace.name);
         }
     }
+    #[test]
+    fn mac_scene_keys_are_distinct_and_auto_repeat_is_ignored() {
+        let mut m = Matcher::new(vec![
+            ("light".into(), "RightOption".into()),
+            ("professional".into(), "LeftShift+RightOption".into()),
+        ]);
+        let now = Instant::now();
+        assert!(m.key("LeftOption", true, now).press.is_none());
+        m.key("LeftOption", false, now);
+        assert_eq!(
+            m.key("RightOption", true, now).press.unwrap().scene,
+            "light"
+        );
+        assert!(m.key("RightOption", true, now).press.is_none());
+        m.key("RightOption", false, now);
+        assert!(m.key("LeftShift", true, now).press.is_none());
+        assert_eq!(
+            m.key("RightOption", true, now).press.unwrap().scene,
+            "professional"
+        );
+    }
+
     #[test]
     fn rebinding_drops_pending_taps_and_does_not_eat_unrelated_keys() {
         let mut m = Matcher::new(vec![

@@ -1,49 +1,50 @@
-# macOS Installation Guide / macOS 安装说明
+# Voconly Personal 0.9.1 · Mac 测试版
 
----
+适用于 Apple 芯片（M 系列）且运行 macOS 15 或更高版本的 Mac。在苹果菜单的“关于本机”中可以看到芯片和系统版本。这个包未包含 Intel 版本。
 
-## 中文版本
+## 安装和首次使用
 
-### 首次安装后无法打开？或提示安装文件损坏？
+1. 从开发目录的 Builds 下载 `Voconly-Personal-0.9.1-macOS-arm64.zip`。双击解压，把 `Voconly Personal.app` 拖进“应用程序”。首次测试请退出其他正在监听相同快捷键的听写工具。
+2. 这是临时签名的自用开发版，没有 Developer ID 和 Apple 公证。核对来源与下方校验结果后再打开。若系统提示无法验证开发者，请先查看 [Apple 的说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)。如果报文件损坏、存在恶意软件或签名校验失败，请停止使用并保留错误提示。无需关闭系统安全保护。
+3. 按需在“系统设置 → 隐私与安全性”里为 Voconly Personal 开启麦克风、输入监控和辅助功能。三项分别用于录音、全局快捷键和向原输入框粘贴。授权后若无响应，请完全退出应用再打开。
+4. 在“语音识别”中填写你使用的转写 API 地址、模型和密钥。此版本会将录音发送给所选服务，可能产生费用。包内的本地模型只检测语音片段，不提供离线转写。不会从 Windows 自动导入密钥、历史或设置。
+5. 润色可选择已登录的本机 Codex、u:ai 或其他已配置的 API。使用本机 Codex 仍需要网络和登录。u:ai 凭据存入 Mac 钥匙串。启用润色后，相应服务会收到文本、提示词及启用的词典内容。
+6. 打开“文本编辑”，点进空白文档。轻按一次右侧 Option 开始，听到提示后说一句不含隐私的话，再按一次右侧 Option 停止。等待原输入框出现文字。
 
-这是 macOS 的安全保护机制导致的。Voconly 是免费开源软件，所有代码在 GitHub 公开可审计。目前采用社区分发模式，暂未完成 Apple 签名认证。随着项目成长，我们计划加入开发者计划以改善安装体验。在此之前，首次使用需要手动信任应用。
+| 操作 | 默认按键 |
+| --- | --- |
+| 轻度润色 | 右侧 Option |
+| 专业润色 | 先按住左侧 Shift，再轻按右侧 Option |
+| 取消录音 | Esc |
 
-### 解决方法（只需一次）
+快捷键为再次按下结束录音的模式。按键仍可传给前台应用，若有冲突可在场景里改键。切换窗口、切换输入框或无法确认焦点时，软件会尝试避免误贴，可从结果或历史记录中复制。未授权辅助功能时可尝试手动 ⌘V。自动粘贴临时使用剪贴板，只尝试恢复原来的纯文本，测试前请另存重要的图片、文件或富文本。
 
-**重要：请先完成以下步骤后再执行命令：**
-1. 下载 DMG 文件并打开
-2. 将 Voconly 拖入 Applications 文件夹完成安装
+## 校验和反馈
 
-然后打开**终端**（Command + 空格，输入"终端"），复制粘贴以下命令并回车：
-
-```bash
-xattr -cr /Applications/Voconly.app
-```
-
-如果提示输入密码，请输入您的 Mac 登录密码（输入时不会显示任何字符，这是正常的），然后回车。
-
-完成后，就可以正常打开 Voconly 了。
-
----
-
-## English Version
-
-### Can't open after first install? Or says the file is damaged?
-
-This is due to macOS security protection. Voconly is a free, open-source app with all code publicly auditable on GitHub. We currently use community distribution and have not yet completed Apple signing certification. As the project grows, we plan to join the Developer Program to improve the installation experience. Until then, manual trust is required on first use.
-
-### Solution (one-time setup)
-
-**Important: Please complete these steps first:**
-1. Download and open the DMG file
-2. Drag Voconly into Applications folder to complete installation
-
-Then open **Terminal** (press Command + Space, type "Terminal"), copy and paste the following command and press Enter:
+可将同名的 `.zip.sha256` 与 ZIP 一起放到“下载”文件夹，保留文件名。在终端依次核对下载文件和拖入“应用程序”的副本。第一条应显示 OK。第二条用于在 Mac 上检查签名与资源完整性，无法证明开发者身份或 Apple 公证状态。
 
 ```bash
-xattr -cr /Applications/Voconly.app
+cd ~/Downloads
+shasum -a 256 -c Voconly-Personal-0.9.1-macOS-arm64.zip.sha256
+codesign --verify --deep --strict --verbose=2 "/Applications/Voconly Personal.app"
 ```
 
-If asked for a password, enter your Mac login password (nothing will appear while typing - this is normal), then press Enter.
+如需反馈，请记录 macOS 版本、芯片、使用的前台应用、操作顺序和报错。请遮住密钥、账号和听写原文。应用使用独立标识 `com.yingjinghuang.voconly`，主数据目录为 `~/Library/Application Support/Voconly Personal/User Data`。退出后只移走本应用即可停用，历史和钥匙串条目会保留。默认关闭自动检查更新和登录启动。
 
-After this, you can open Voconly normally.
+## 开发者在 Mac 上重建
+
+使用干净的源码目录和原生 arm64 终端。需要 Xcode Command Line Tools、近期的 macOS SDK、Python 3.9+、Node.js 24 和 npm、Rust stable 及 aarch64-apple-darwin 工具链。首次构建需要联网拉取依赖。进入含有 package.json 的 Voconly 目录后运行以下命令。
+
+```bash
+bash build-release-mac.sh
+```
+
+脚本使用固定的 pnpm 9.15.9 和锁文件，运行前端与相关 Rust 测试、本机打包、临时签名、codesign 与 hdiutil 验证。成功后在 `src-tauri/target/mac-builds/` 的新子目录生成本机 DMG 和校验文件。脚本不安装、不上传、不触发 GitHub Actions。现有 ZIP 由 Linux 交叉编译，仍待 Mac 验证，尚未实测该 DMG 流程。
+
+## 真机验收
+
+- 验证下载包、首次启动、权限拒绝和重新授权，重启应用后检查权限及配置是否保留。
+- 使用非敏感短句验证两套按键、Esc 取消、快速连续两次录音和原文切换。确认队列顺序且没有重复粘贴。
+- 在文本编辑和浏览器中分别验证自动粘贴。停止录音后切换到另一个输入框，确认没有误贴，能找回结果。
+- 分别检查转写 API、Codex、u:ai 钥匙串保存与重开，断网时应有错误提示。检查更新时不应收到 Windows 安装程序。
+- 正式同步前再回归 Windows 录音和安装流程。Windows 自动学习手动修正的功能尚未迁移至 Mac。

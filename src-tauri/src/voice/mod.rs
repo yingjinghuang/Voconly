@@ -1,4 +1,4 @@
-//! Native control of Windows dictation. The hook only matches configured
+//! Native control of desktop dictation. The hook only matches configured
 //! shortcuts and admits a transition. All audio and IPC work runs elsewhere.
 mod choice;
 mod metrics;
@@ -87,7 +87,7 @@ impl Notice {
 pub fn native_voice_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        cfg!(windows)
+        cfg!(any(windows, target_os = "macos"))
             && !cfg!(feature = "local-asr")
             && std::env::var("VOCONLY_LEGACY_SHORTCUTS").as_deref() != Ok("1")
     })
@@ -117,7 +117,7 @@ pub fn configure_voice_shortcuts(
     control.defaults = defaults;
     control.keys = next;
     control.armed = armed;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     tauri_plugin_keyhook::install_shortcut_filter(on_key);
     Ok(())
 }

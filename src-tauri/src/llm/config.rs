@@ -93,7 +93,7 @@ pub fn get_provider_meta_list() -> Vec<ProviderMeta> {
             popular: true,
             description: "Use Codex with your ChatGPT account through a local background runtime".to_string(),
         },
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         ProviderMeta {
             id: "uai".to_string(),
             label: "u:ai".to_string(),

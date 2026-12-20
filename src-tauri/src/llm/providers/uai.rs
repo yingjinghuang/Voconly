@@ -34,14 +34,14 @@ impl UaiCredentials {
         Ok(header)
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(super) fn encode(&self) -> Result<Vec<u8>, String> {
         Self::header(&self.client_id)?;
         Self::header(&self.client_secret)?;
         Ok(format!("{}\n{}", self.client_id, self.client_secret).into_bytes())
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, String> {
         let (id, secret) = std::str::from_utf8(bytes)
             .ok()

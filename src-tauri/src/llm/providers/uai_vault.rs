@@ -1,4 +1,4 @@
-//! One Windows Credential Manager record per signed-in Windows user.
+//! Per-user OS credential storage. No file or command-line fallback.
 //! The provider list and JSON configuration contain no u:ai login data.
 use super::uai::UaiCredentials;
 
@@ -87,7 +87,46 @@ mod native {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod native {
+    use super::*;
+    use security_framework::passwords::{
+        delete_generic_password, get_generic_password, set_generic_password,
+    };
+    use security_framework_sys::base::errSecItemNotFound;
+
+    const SERVICE: &str = "com.yingjinghuang.voconly.uai.v1";
+    const ACCOUNT: &str = "university-of-vienna";
+
+    pub(super) fn read() -> Result<Option<UaiCredentials>, String> {
+        match get_generic_password(SERVICE, ACCOUNT) {
+            Ok(mut bytes) => {
+                let decoded = UaiCredentials::decode(&bytes);
+                bytes.fill(0);
+                decoded.map(Some)
+            }
+            Err(e) if e.code() == errSecItemNotFound => Ok(None),
+            Err(_) => Err("uai_vault".into()),
+        }
+    }
+
+    pub(super) fn write(value: Option<&UaiCredentials>) -> Result<(), String> {
+        if let Some(value) = value {
+            let mut data = value.encode()?;
+            let result = set_generic_password(SERVICE, ACCOUNT, &data);
+            data.fill(0);
+            result.map_err(|_| "uai_vault".into())
+        } else {
+            match delete_generic_password(SERVICE, ACCOUNT) {
+                Ok(()) => Ok(()),
+                Err(e) if e.code() == errSecItemNotFound => Ok(()),
+                Err(_) => Err("uai_vault".into()),
+            }
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod native {
     use super::*;
     pub(super) fn read() -> Result<Option<UaiCredentials>, String> {

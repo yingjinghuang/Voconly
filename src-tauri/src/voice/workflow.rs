@@ -39,8 +39,8 @@ pub(super) struct Work {
     snapshot: crate::DictationSnapshot,
     queued_at: Instant,
     edit: Result<Option<Edit>, String>,
-    #[cfg(windows)]
-    target: Option<crate::text_input::windows::InputTarget>,
+    #[cfg(any(windows, target_os = "macos"))]
+    target: Option<crate::text_input::InputTarget>,
 }
 
 // Match countWords in src/utils/i18n.ts, including UTF-16 length in CJK
@@ -207,7 +207,7 @@ pub(super) fn freeze(
         },
         elapsed(stopped),
     );
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let target = app
         .state::<crate::AppState>()
         .recording_input_target
@@ -225,7 +225,7 @@ pub(super) fn freeze(
         snapshot,
         edit,
         queued_at: Instant::now(),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         target,
     })
 }
@@ -336,9 +336,9 @@ pub(super) async fn execute(app: AppHandle, id: u64, work: Work) -> Result<Recei
     let started = Instant::now();
     // A clipboard error or late acknowledgement may follow a successful
     // paste. Never retry with the other text in that case.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let input = crate::insert_for_target(app.clone(), text.clone(), work.target, true, Some(id));
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let input = crate::simulate_input(app.clone(), text.clone());
     let delivery = input.await.unwrap_or_else(|error| {
         InputOutcome::new(InputStatus::Uncertain, "keyboard", Some(error), false)

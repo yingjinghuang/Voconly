@@ -23,7 +23,7 @@ pub struct ProviderModelsCache {
 impl ProviderModelsCache {
     /// 获取缓存文件路径
     pub fn get_cache_path(data_dir: &PathBuf) -> PathBuf {
-        data_dir.join("Voconly").join("llm_provider_models.json")
+        data_dir.join(crate::paths::APP_ROOT_NAME).join("llm_provider_models.json")
     }
 
     /// 从文件加载缓存

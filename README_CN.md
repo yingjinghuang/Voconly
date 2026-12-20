@@ -4,6 +4,8 @@
 在保留 Voconly 本地优先语音输入能力的基础上，现在这一版已经形成了一套完整的正式链路：**本地 ASR 或 API ASR → 可选 Codex / 其他 LLM 润色 → 文字直接输入当前应用**。
 
 > 当前主要支持平台：**Windows 10 / 11（x64）**
+>
+> **Mac 测试版 0.9.1** 适用于 Apple 芯片和 macOS 15 以上系统（含 15）。Personal 版仅使用 API 转写，可选本机 Codex 或 API 润色。见 [安装及本机打包说明](macOS-Installation-Guide.md)。
 
 **[下载最新 Windows 安装包](https://github.com/yingjinghuang/Voconly/releases/latest)**
 
@@ -163,7 +165,7 @@ Windows：
 .\setup.ps1 -SkipVulkan
 ```
 
-正式 Release 流程会构建 Rust / GPU 后端、运行 Codex protocol/process tests、生成 Tauri NSIS 安装包，并校验安装包来源 commit 和 SHA-256。
+当前开发快照已归档原有自动化发布流程。Mac 在本机打包，具体步骤见上方指南。
 
 发布说明见 [release/codex/README.md](release/codex/README.md)，整体架构见 [docs/FORK_ARCHITECTURE.md](docs/FORK_ARCHITECTURE.md)。
 

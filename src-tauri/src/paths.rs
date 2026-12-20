@@ -5,7 +5,10 @@
 use std::path::PathBuf;
 
 /// 应用根目录名称 - 统一入口
+#[cfg(not(target_os = "macos"))]
 pub const APP_ROOT_NAME: &str = "Voconly";
+#[cfg(target_os = "macos")]
+pub const APP_ROOT_NAME: &str = "Voconly Personal";
 
 /// Application 子目录名称 - 存放安装包分发的文件
 pub const APPLICATION_DIR_NAME: &str = "Application";

@@ -4,6 +4,8 @@ This repository is a maintained fork of [xinkyle/Voconly](https://github.com/xin
 It keeps Voconly's local-first voice typing workflow and extends it with a production path that supports both **local ASR** and **API ASR**, plus **Codex/ChatGPT-based text polishing**.
 
 > Current primary platform: **Windows 10 / 11 (x64)**
+>
+> **Mac preview 0.9.1** for Apple Silicon, macOS 15+. This Personal build uses a transcription API and optional Codex or API polishing. See the [installation and local build guide](macOS-Installation-Guide.md).
 
 **[Download the latest Windows installer](https://github.com/yingjinghuang/Voconly/releases/latest)**
 
@@ -165,7 +167,7 @@ Without a Vulkan-capable GPU:
 .\setup.ps1 -SkipVulkan
 ```
 
-The release workflow builds Rust/GPU backends, runs Codex protocol/process tests, builds the Tauri NSIS installer, and verifies installer provenance and SHA-256 before publishing.
+The previous Windows release workflows are archived in this development snapshot. Run Mac builds locally with the script in the guide above.
 
 See [release/codex/README.md](release/codex/README.md) for the release procedure and [docs/FORK_ARCHITECTURE.md](docs/FORK_ARCHITECTURE.md) for the fork architecture.
 

@@ -1,4 +1,4 @@
-//! Release notifications for the Windows fork. No remote code or download URL
+//! Release notifications for the Personal fork. No remote code or download URL
 //! is accepted by the application. The user installs from the release page.
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -22,7 +22,8 @@ pub struct BuildInfo {
 /// intentionally fall back to "local".
 #[tauri::command]
 pub fn get_build_info() -> BuildInfo {
-    let commit = option_env!("GITHUB_SHA")
+    let commit = option_env!("VOCONLY_SOURCE_REV")
+        .or(option_env!("GITHUB_SHA"))
         .map(|value| value.chars().take(7).collect::<String>())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "local".to_string());
@@ -70,7 +71,19 @@ fn version_parts(value: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(numbers)
 }
 
+fn installer(version: &str, mac: bool) -> String {
+    if mac {
+        format!("Voconly_{version}_aarch64.dmg")
+    } else {
+        format!("Voconly_{version}_x64-setup.exe")
+    }
+}
+
 fn available_version(release: Release, current: &str) -> Result<Option<String>, String> {
+    for_platform(release, current, cfg!(target_os = "macos"))
+}
+
+fn for_platform(release: Release, current: &str, mac: bool) -> Result<Option<String>, String> {
     if release.draft || release.prerelease {
         return Err("Not a stable release".into());
     }
@@ -82,7 +95,11 @@ fn available_version(release: Release, current: &str) -> Result<Option<String>, 
     if remote <= version_parts(current).ok_or("Invalid build version")? {
         return Ok(None);
     }
-    let name = format!("Voconly_{version}_x64-setup.exe");
+    let name = installer(version, mac);
+    if mac && !release.assets.iter().any(|a| a.name == name) {
+        // A Windows-only release is not an update to this Mac.
+        return Ok(None);
+    }
     if !release
         .assets
         .iter()
@@ -123,13 +140,32 @@ mod tests {
     use super::*;
 
     fn fixture() -> Release {
-        serde_json::from_str(
+        let mut release: Release = serde_json::from_str(
             r#"{
             "tag_name":"codex-v0.6.12", "draft":false, "prerelease":false,
             "assets":[{"name":"Voconly_0.6.12_x64-setup.exe","size":1000,"state":"uploaded"}]
         }"#,
         )
-        .unwrap()
+        .unwrap();
+        release.assets[0].name = installer("0.6.12", cfg!(target_os = "macos"));
+        release
+    }
+
+    #[test]
+    fn mac_requires_a_matching_uploaded_dmg() {
+        let mut r = fixture();
+        r.assets[0].name = "Voconly_0.6.12_x64-setup.exe".into();
+        assert_eq!(for_platform(r, "0.6.11", true).unwrap(), None);
+        let mut r = fixture();
+        r.assets[0].name = "Voconly_0.6.12_aarch64.dmg".into();
+        assert_eq!(
+            for_platform(r, "0.6.11", true).unwrap().as_deref(),
+            Some("0.6.12")
+        );
+        let mut r = fixture();
+        r.assets[0].name = "Voconly_0.6.12_aarch64.dmg".into();
+        r.assets[0].size = 0;
+        assert!(for_platform(r, "0.6.11", true).is_err());
     }
 
     #[test]
@@ -166,7 +202,12 @@ mod tests {
                 4 => r.assets[0].name = "Voconly_0.6.11_x64-setup.exe".into(),
                 _ => r.assets.clear(),
             }
-            assert!(available_version(r, "0.6.11").is_err());
+            let result = available_version(r, "0.6.11");
+            if cfg!(target_os = "macos") && change >= 4 {
+                assert_eq!(result.unwrap(), None);
+            } else {
+                assert!(result.is_err());
+            }
         }
     }
 }

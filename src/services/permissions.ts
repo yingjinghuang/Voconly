@@ -22,7 +22,7 @@ export async function checkAccessibilityPermission(): Promise<boolean> {
 }
 
 /**
- * 请求辅助功能权限：后端清理失效的授权条目并触发系统重新注册，
+ * 请求辅助功能权限，
  * 用户在系统设置里拨动开关即可。返回调用时刻的授权状态。
  */
 export async function requestAccessibilityPermission(): Promise<boolean> {
@@ -34,15 +34,11 @@ export async function requestAccessibilityPermission(): Promise<boolean> {
   }
 }
 
-/**
- * 重置输入监控权限条目。
- * 重置后需要调用 keyhook 的 startListen 来触发授权引导。
- * 注意：调用此函数前应先确认辅助功能权限已授权。
- */
-export async function resetInputMonitoringPermission(): Promise<void> {
+/** Request Input Monitoring only when the user selects the banner. */
+export async function requestInputMonitoringPermission(): Promise<void> {
   try {
-    await invoke('reset_input_monitoring_permission');
+    await invoke('request_input_monitoring_permission');
   } catch (error) {
-    log.error(`resetInputMonitoringPermission failed: ${error}`);
+    log.error(`requestInputMonitoringPermission failed: ${error}`);
   }
 }

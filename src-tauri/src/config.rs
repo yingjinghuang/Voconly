@@ -625,7 +625,7 @@ impl Default for AppConfig {
                 Scene {
                     id: "1".to_string(),
                     name: "轻度润色".to_string(),
-                    shortcut: "RightAlt".to_string(),
+                    shortcut: if cfg!(target_os = "macos") { "RightOption" } else { "RightAlt" }.to_string(),
                     model: ModelRef::new(String::new()), // 空 model_id，提示用户先下载模型
                     model_id: None,
                     enabled: true,
@@ -637,7 +637,7 @@ impl Default for AppConfig {
                 Scene {
                     id: "2".to_string(),
                     name: "专业润色".to_string(),
-                    shortcut: "RightCtrl".to_string(),
+                    shortcut: if cfg!(target_os = "macos") { "LeftShift+RightOption" } else { "RightCtrl" }.to_string(),
                     model: ModelRef::new(String::new()), // 空 model_id，提示用户先下载模型
                     model_id: None,
                     enabled: true,
@@ -647,10 +647,10 @@ impl Default for AppConfig {
                     custom_prompt: None,
                 },
             ],
-            auto_start: Some(true), // 默认开启开机自启
+            auto_start: Some(!cfg!(target_os = "macos")), // macOS 登录启动由用户选择
             minimize_to_tray_on_startup: Some(false), // 默认不开启，用户手动开启后才会生效
             default_microphone: None,
-            check_updates: Some(true),
+            check_updates: Some(!cfg!(target_os = "macos")),
             recording_sound_cues: true,
             smart_polish: false,
             show_shortcut_hint: Some(true),
