@@ -11,8 +11,10 @@ export VOCONLY_BUILD_RUN="${VOCONLY_BUILD_RUN:-$GITHUB_RUN_ID}"
 [[ "$VOCONLY_BUILD_SHA" =~ ^[a-f0-9]{40}$ ]]
 [[ "$VOCONLY_BUILD_RUN" =~ ^[0-9]+$ ]]
 # A publish-only recovery may reuse a completed build, never unverified bytes.
-test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VOCONLY_BUILD_RUN" --jq '.head_sha')" = "$VOCONLY_BUILD_SHA"
-test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VOCONLY_BUILD_RUN/jobs?filter=latest" --jq '[.jobs[] | select(.name == "build" and .conclusion == "success")] | length')" = 1
+if [[ "$VOCONLY_BUILD_RUN" != "$GITHUB_RUN_ID" || "$VOCONLY_BUILD_SHA" != "$GITHUB_SHA" ]]; then
+  test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VOCONLY_BUILD_RUN" --jq '.head_sha')" = "$VOCONLY_BUILD_SHA"
+  test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VOCONLY_BUILD_RUN/jobs?filter=latest" --jq '[.jobs[] | select(.name == "build" and .conclusion == "success")] | length')" = 1
+fi
 python3 - <<'PY'
 import json, os, pathlib, re
 root = pathlib.Path('.')
