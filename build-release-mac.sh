@@ -7,7 +7,8 @@ if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
   echo "请在 Apple Silicon Mac 的原生终端运行。需要 macOS 15 或更高版本。" >&2
   exit 1
 fi
-export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# Respect explicitly selected Node/Rust toolchains (including setup-node in CI).
+export PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
 for tool in xcrun python3 cargo node npm codesign hdiutil; do
   command -v "$tool" >/dev/null || { echo "缺少 $tool，请先阅读 macOS-Installation-Guide.md" >&2; exit 1; }
 done
