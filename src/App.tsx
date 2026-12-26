@@ -1127,7 +1127,7 @@ function App() {
       showToast({
         type: 'warning',
         title: t(result.status === 'uncertain' ? 'textInput.uncertain' : 'textInput.failed'),
-        description: t('textInput.recoveryAvailable'),
+        description: t(result.clipboardAvailable ? 'textInput.clipboardRecovery' : 'textInput.recoveryAvailable'),
       });
     }
   }, [showToast, t]);

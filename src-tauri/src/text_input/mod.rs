@@ -41,6 +41,10 @@ pub mod windows;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "macos")]
+mod macos_focus;
+#[cfg(target_os = "macos")]
+mod macos_delivery;
+#[cfg(target_os = "macos")]
 pub use macos::InputTarget;
 #[cfg(windows)]
 pub use windows::InputTarget;

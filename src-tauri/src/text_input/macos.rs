@@ -1,74 +1,137 @@
-//! Keep the focused Accessibility element with its recording. The same app can
-//! have several documents open. A PID alone is not enough to resume a paste.
-use super::{InputOutcome, InputStatus};
+//! Keep the original focused AX element, including remotely hosted views.
+//! Resolve focus through its foreground application, with a system fallback.
+use super::{macos_delivery::{self, PasteAccess}, macos_focus::{self, FocusAccess, Target}, InputOutcome};
 use arboard::Clipboard;
 use core_foundation::{
     base::{CFType, CFTypeRef, TCFType},
+    boolean::CFBoolean,
     string::{CFString, CFStringRef},
 };
 use core_graphics::{
     event::{CGEvent, CGEventFlags},
     event_source::{CGEventSource, CGEventSourceStateID},
 };
-use std::time::Duration;
+use objc::{class, msg_send, sel, sel_impl, runtime::Object};
+use std::time::{Duration, Instant};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXUIElementCreateSystemWide() -> CFTypeRef;
-    fn AXUIElementCopyAttributeValue(
-        element: CFTypeRef,
-        key: CFStringRef,
-        value: *mut CFTypeRef,
-    ) -> i32;
+    fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
+    fn AXUIElementGetTypeID() -> usize;
+    fn AXUIElementCopyAttributeValue(element: CFTypeRef, key: CFStringRef, value: *mut CFTypeRef) -> i32;
+    fn AXUIElementSetAttributeValue(element: CFTypeRef, key: CFStringRef, value: CFTypeRef) -> i32;
     fn AXUIElementGetPid(element: CFTypeRef, pid: *mut i32) -> i32;
     fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> i32;
+    fn CGEventSourceFlagsState(state: i32) -> u64;
 }
 
 #[derive(PartialEq)]
-pub struct InputTarget {
-    pid: i32,
-    focused: CFType,
-}
+pub struct InputTarget(Target<CFType>);
 
-// SAFETY: focused is an owned, immutable AXUIElement reference, never a UI
-// object. It moves to a single worker, which only compares and releases it.
+// SAFETY: AXUIElement is an owned opaque reference, not an AppKit UI object.
+// It moves to one worker, which performs AX messages and equality checks.
 unsafe impl Send for InputTarget {}
 
+fn ax_error(stage: &str, code: i32) -> String {
+    format!("{stage} ax_error={code}")
+}
+
+fn focused(element: &CFType, stage: &str) -> Result<CFType, String> {
+    let key = CFString::new("AXFocusedUIElement");
+    let mut value = std::ptr::null();
+    // SAFETY: each successful Copy transfers an owned reference; its type is
+    // checked before passing it to another AX function. No field text is read.
+    unsafe {
+        AXUIElementSetMessagingTimeout(element.as_CFTypeRef(), 0.3);
+        let code = AXUIElementCopyAttributeValue(element.as_CFTypeRef(), key.as_concrete_TypeRef(), &mut value);
+        if code != 0 { return Err(ax_error(stage, code)); }
+        if value.is_null() { return Err(format!("{stage} null_element")); }
+        let value = CFType::wrap_under_create_rule(value);
+        if value.type_of() != AXUIElementGetTypeID() {
+            return Err(format!("{stage} invalid_element_type"));
+        }
+        Ok(value)
+    }
+}
+
+fn application(pid: i32) -> Result<CFType, String> {
+    unsafe {
+        let raw = AXUIElementCreateApplication(pid);
+        if raw.is_null() { return Err("ax_application_unavailable".into()); }
+        let app = CFType::wrap_under_create_rule(raw);
+        AXUIElementSetMessagingTimeout(app.as_CFTypeRef(), 0.3);
+        Ok(app)
+    }
+}
+
+struct NativeFocus;
+impl FocusAccess for NativeFocus {
+    type Element = CFType;
+
+    fn foreground_pid(&mut self) -> Result<i32, String> {
+        // NSWorkspace is independent of the target application's AX tree.
+        // Keep autoreleased objects local to this worker and return only a PID.
+        let pid: i32 = unsafe {
+            let pool: *mut Object = msg_send![class!(NSAutoreleasePool), new];
+            let workspace: *mut Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let app: *mut Object = msg_send![workspace, frontmostApplication];
+            let pid = if app.is_null() { 0 } else { msg_send![app, processIdentifier] };
+            let _: () = msg_send![pool, drain];
+            pid
+        };
+        if pid > 0 { Ok(pid) } else { Err("no_foreground_application".into()) }
+    }
+
+    fn application_focus(&mut self, pid: i32) -> Result<CFType, String> {
+        // The application owns this focus relationship even when the element's
+        // AX server is a WebKit/helper process. Paste goes to the foreground app.
+        let app = application(pid)?;
+        let element = focused(&app, "application_focus")?;
+        if element == app { return Err("application_focus_is_application".into()); }
+        Ok(element)
+    }
+
+    fn system_focus(&mut self) -> Result<Target<CFType>, String> {
+        unsafe {
+            let raw = AXUIElementCreateSystemWide();
+            if raw.is_null() { return Err("ax_system_unavailable".into()); }
+            let system = CFType::wrap_under_create_rule(raw);
+            let element = focused(&system, "system_focus")?;
+            let mut pid = 0;
+            let code = AXUIElementGetPid(element.as_CFTypeRef(), &mut pid);
+            if code != 0 { return Err(ax_error("system_focus_pid", code)); }
+            Ok(Target { pid, element })
+        }
+    }
+
+    fn enable_accessibility(&mut self, pid: i32) {
+        let Ok(app) = application(pid) else { return };
+        // Ask only the original app to expose a lazy accessibility tree. These
+        // attributes are optional; unsupported setters simply return an error.
+        // Electron documents AXManualAccessibility; some other clients expose
+        // AXEnhancedUserInterface. Neither attribute is assumed to exist.
+        for name in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+            if self.foreground_pid() != Ok(pid) { return; }
+            let key = CFString::new(name);
+            let code = unsafe {
+                AXUIElementSetAttributeValue(app.as_CFTypeRef(), key.as_concrete_TypeRef(), CFBoolean::true_value().as_CFTypeRef())
+            };
+            log::info!("[InputTarget] enable_attribute={name} pid={pid} ax_error={code}");
+        }
+    }
+
+    fn pause(&mut self) { std::thread::sleep(Duration::from_millis(40)); }
+}
+
 impl InputTarget {
-    pub fn capture() -> Result<Self, String> {
+    pub fn capture() -> Result<Self, String> { Self::capture_with_retry(true) }
+
+    fn capture_with_retry(prepare: bool) -> Result<Self, String> {
         if !crate::permissions::ax_is_trusted(false) {
             return Err("ACCESSIBILITY_DENIED".into());
         }
-        let key = CFString::new("AXFocusedUIElement");
-        let mut focused = std::ptr::null();
-        let mut pid = 0;
-        // SAFETY: Create and Copy each transfer one retain. Only the focused
-        // element identity is read, never the text or selection in that field.
-        unsafe {
-            let raw = AXUIElementCreateSystemWide();
-            if raw.is_null() {
-                return Err("ax_unavailable".into());
-            }
-            let system = CFType::wrap_under_create_rule(raw);
-            AXUIElementSetMessagingTimeout(system.as_CFTypeRef(), 0.3);
-            if AXUIElementCopyAttributeValue(
-                system.as_CFTypeRef(),
-                key.as_concrete_TypeRef(),
-                &mut focused,
-            ) != 0
-                || focused.is_null()
-            {
-                return Err("no_focused_element".into());
-            }
-            let focused = CFType::wrap_under_create_rule(focused);
-            if AXUIElementGetPid(focused.as_CFTypeRef(), &mut pid) != 0
-                || pid <= 0
-                || pid as u32 == std::process::id()
-            {
-                return Err("no_external_target".into());
-            }
-            Ok(Self { pid, focused })
-        }
+        macos_focus::capture(&mut NativeFocus, std::process::id() as i32, prepare).map(Self)
     }
 }
 
@@ -79,64 +142,61 @@ fn paste_event(down: bool) -> Result<CGEvent, String> {
     Ok(event)
 }
 
-pub fn insert_text(
-    text: &str,
-    target: Option<InputTarget>,
-    require_original: bool,
-) -> Result<InputOutcome, String> {
-    let skipped = |reason: &str| {
-        InputOutcome::new(
-            InputStatus::NotSubmitted,
-            "none",
-            Some(reason.into()),
-            false,
-        )
-    };
-    if !crate::permissions::ax_is_trusted(false) {
+struct NativePaste {
+    board: Option<Clipboard>,
+    target: Result<InputTarget, String>,
+    events: Option<(CGEvent, CGEvent)>,
+}
+
+impl PasteAccess for NativePaste {
+    fn copy(&mut self, text: &str) -> Result<(), String> {
         let mut board = Clipboard::new().map_err(|_| "clipboard_open")?;
         board.set_text(text).map_err(|_| "clipboard_write")?;
-        return Ok(InputOutcome::new(
-            InputStatus::NotSubmitted,
-            "clipboard",
-            Some("ACCESSIBILITY_DENIED".into()),
-            true,
-        ));
+        self.board = Some(board);
+        Ok(())
     }
-    let Some(target) = target.or_else(|| {
-        if require_original {
-            None
-        } else {
-            InputTarget::capture().ok()
+
+    fn clipboard_matches(&mut self, text: &str) -> bool {
+        self.board.as_mut().and_then(|b| b.get_text().ok()).as_deref() == Some(text)
+    }
+
+    fn check_target(&mut self) -> Result<(), String> {
+        if !crate::permissions::ax_is_trusted(false) { return Err("ACCESSIBILITY_DENIED".into()); }
+        let target = self.target.as_ref().map_err(Clone::clone)?;
+        let now = InputTarget::capture_with_retry(false)?;
+        if &now == target { Ok(()) } else { Err("focus_changed".into()) }
+    }
+
+    fn prepare_events(&mut self) -> Result<(), String> {
+        // A stop shortcut may still be held. Do not mix it with synthetic Cmd+V.
+        let modifiers = CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagControl
+            | CGEventFlags::CGEventFlagAlternate | CGEventFlags::CGEventFlagShift;
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while unsafe { CGEventSourceFlagsState(1) } & modifiers.bits() != 0 {
+            if Instant::now() >= deadline { return Err("modifiers_still_pressed".into()); }
+            std::thread::sleep(Duration::from_millis(10));
         }
-    }) else {
-        return Ok(skipped("missing_recording_target"));
+        self.events = Some((paste_event(true)?, paste_event(false)?));
+        Ok(())
+    }
+
+    fn post_events(&mut self) {
+        let target = self.target.as_ref().expect("target checked before submission");
+        let (down, up) = self.events.take().expect("events prepared before submission");
+        down.post_to_pid(target.0.pid);
+        up.post_to_pid(target.0.pid);
+    }
+}
+
+pub fn insert_text(text: &str, target: Option<InputTarget>, require_original: bool) -> Result<InputOutcome, String> {
+    let target = match target {
+        Some(target) => Ok(target),
+        None if require_original => Err("missing_recording_target".into()),
+        None => InputTarget::capture(),
     };
-    if InputTarget::capture().ok().as_ref() != Some(&target) {
-        return Ok(skipped("focus_changed"));
-    }
-    let down = paste_event(true)?;
-    let up = paste_event(false)?;
-    let mut board = Clipboard::new().map_err(|_| "clipboard_open")?;
-    let previous = board.get_text().ok();
-    board.set_text(text).map_err(|_| "clipboard_write")?;
-    // Re-check after clipboard access, then send only to the original process.
-    // Avoid holding a hardware modifier or blocking the main dispatch queue.
-    let still_focused = InputTarget::capture().ok().as_ref() == Some(&target);
-    if still_focused {
-        down.post_to_pid(target.pid);
-        up.post_to_pid(target.pid);
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    if board.get_text().ok().as_deref() == Some(text) {
-        if let Some(old) = previous {
-            let _ = board.set_text(old);
-        } else {
-            let _ = board.clear();
-        }
-    }
-    Ok(if still_focused {
-        InputOutcome::new(InputStatus::Submitted, "cmd_v", None, false)
-    } else {
-        skipped("focus_changed")
-    })
+    let mut access = NativePaste { board: None, target, events: None };
+    let outcome = macos_delivery::deliver(&mut access, text);
+    log::info!("[text_input] status={:?} method={} reason={:?} clipboard_available={}",
+        outcome.status, outcome.method, outcome.reason, outcome.clipboard_available);
+    Ok(outcome)
 }

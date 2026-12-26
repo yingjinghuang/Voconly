@@ -1273,7 +1273,13 @@ fn capture_recording_target(app: AppHandle) -> Result<bool, String> {
     {
         #[cfg(windows)]
         text_input::windows::cancel_correction_watch();
-        let captured = text_input::InputTarget::capture().ok();
+        let captured = match text_input::InputTarget::capture() {
+            Ok(target) => Some(target),
+            Err(reason) => {
+                warn!("[InputTarget] Capture failed: {reason}");
+                None
+            }
+        };
         let state = app.state::<AppState>();
         let mut target = state
             .recording_input_target
