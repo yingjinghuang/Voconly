@@ -14,9 +14,13 @@ pub use windows::install_shortcut_filter;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(test, target_os = "macos"))]
+mod recovery;
+#[cfg(any(test, target_os = "macos"))]
 mod mac_keys;
 #[cfg(target_os = "macos")]
 pub use macos::install_shortcut_filter;
+#[cfg(target_os = "macos")]
+pub use macos::shortcut_epoch;
 
 /// 键盘事件 payload
 #[derive(Clone, serde::Serialize)]
@@ -104,6 +108,7 @@ fn start_listen(app: tauri::AppHandle) {
 /// 停止监听键盘事件
 #[tauri::command]
 fn stop_listen() {
+    #[cfg(not(target_os = "macos"))]
     if !IS_LISTENING.load(Ordering::SeqCst) {
         return;
     }

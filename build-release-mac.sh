@@ -33,6 +33,7 @@ node tests/record-shortcuts.mjs
 node --test tests/*.mts src/services/*.test.mjs
 (
   cd src-tauri
+  cargo test --locked --target "$target" -p tauri-plugin-keyhook --lib
   cargo test --locked --target "$target" --bin voconly-tauri voice:: -- --test-threads=1
   cargo test --locked --target "$target" --bin voconly-tauri text_input:: -- --test-threads=1
   cargo test --locked --target "$target" --lib updater::tests

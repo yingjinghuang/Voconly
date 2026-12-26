@@ -111,6 +111,7 @@ pub fn configure_voice_shortcuts(
         return Err("Native shortcuts are disabled".into());
     }
     let armed = !bindings.is_empty();
+    log::info!("[Voice] Configuring {} shortcut bindings", bindings.len());
     let next = Matcher::new(bindings);
     let voice = app.state::<Controller>();
     let mut control = voice.0.lock().map_err(|e| e.to_string())?;
@@ -182,6 +183,8 @@ fn on_key(app: &AppHandle, key: &str, down: bool) -> bool {
     let Ok(mut control) = voice.0.lock() else {
         return false;
     };
+    #[cfg(target_os = "macos")]
+    control.keys.sync_hook_epoch(tauri_plugin_keyhook::shortcut_epoch());
     let decision = control.keys.key(key, down, now);
     let (block, job) = if key == "Escape" && down {
         control.session.cancel()
@@ -201,6 +204,8 @@ fn on_key(app: &AppHandle, key: &str, down: bool) -> bool {
             let Ok(mut c) = voice.0.lock() else {
                 return;
             };
+            #[cfg(target_os = "macos")]
+            c.keys.sync_hook_epoch(tauri_plugin_keyhook::shortcut_epoch());
             let Some(press) = c.keys.expire(Instant::now()) else {
                 return;
             };
@@ -238,6 +243,7 @@ pub fn tray_toggle(app: &AppHandle, scene: &str) {
 }
 
 fn dispatch(app: &AppHandle, id: u64, job: Job) {
+    log::info!("[Voice] Accepted shortcut transition for session {id}");
     let accepted = Instant::now();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {

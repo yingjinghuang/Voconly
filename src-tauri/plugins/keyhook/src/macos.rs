@@ -3,11 +3,19 @@ use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_graphics::event::{
     CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType, EventField,
 };
-use std::sync::{atomic::Ordering, Mutex, OnceLock};
+use crate::recovery::{Exit, Recovery};
+use std::cell::Cell;
+use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 type Filter = fn(&tauri::AppHandle, &str, bool) -> bool;
 static FILTER: OnceLock<Filter> = OnceLock::new();
 static RUNLOOP: Mutex<Option<CFRunLoop>> = Mutex::new(None);
+static HOOK_RUNNING: AtomicBool = AtomicBool::new(false);
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// A new epoch means releases may have been lost. Consumers discard held keys.
+pub fn shortcut_epoch() -> u64 { EPOCH.load(Ordering::Acquire) }
 
 pub fn install_shortcut_filter(filter: Filter) {
     let _ = FILTER.set(filter);
@@ -15,26 +23,48 @@ pub fn install_shortcut_filter(filter: Filter) {
 
 pub fn start_hook_thread() {
     // Claim the slot before spawning. Focus changes and config updates can race.
-    if IS_LISTENING.swap(true, Ordering::SeqCst) {
+    if HOOK_RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(|| {
         let app = APP_HANDLE.lock().ok().and_then(|a| a.clone());
         if let Some(app) = app {
-            listen(&app);
+            let mut recovery = Recovery::default();
+            let reason = loop {
+                if SHOULD_STOP.load(Ordering::SeqCst) { break Exit::Stopped; }
+                EPOCH.fetch_add(1, Ordering::AcqRel);
+                let reason = listen(&app);
+                IS_LISTENING.store(false, Ordering::SeqCst);
+                EPOCH.fetch_add(1, Ordering::AcqRel);
+                let stopped = SHOULD_STOP.load(Ordering::SeqCst);
+                if !recovery.retry(reason, stopped, Instant::now()) { break reason; }
+                log::warn!("[Keyhook] Event tap timed out; recovering listener");
+                std::thread::sleep(Duration::from_millis(50));
+            };
             IS_LISTENING.store(false, Ordering::SeqCst);
+            HOOK_RUNNING.store(false, Ordering::SeqCst);
             if !SHOULD_STOP.load(Ordering::SeqCst) {
+                log::warn!("[Keyhook] Listener stopped: {reason:?}");
                 emit_listen_state(&app, false);
             }
         } else {
             IS_LISTENING.store(false, Ordering::SeqCst);
+            HOOK_RUNNING.store(false, Ordering::SeqCst);
         }
     });
 }
 
-fn listen(app: &tauri::AppHandle) {
+fn listen(app: &tauri::AppHandle) -> Exit {
     // Listen only. macOS still owns the user's key events. A disabled tap
-    // should surface a retry, never reset permissions behind the user's back.
+    // may recover from a timeout, never from a user/permission stop.
+    let reason = Cell::new(Exit::Stopped);
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn AXIsProcessTrusted() -> bool;
+        fn CGPreflightListenEventAccess() -> bool;
+    }
+    log::info!("[Keyhook] Starting listener: accessibility={} input_monitoring={}",
+        unsafe { AXIsProcessTrusted() }, unsafe { CGPreflightListenEventAccess() });
     let Ok(tap) = CGEventTap::new(
         // Session-level shortcuts run as the signed-in user, never as root.
         CGEventTapLocation::Session,
@@ -47,12 +77,18 @@ fn listen(app: &tauri::AppHandle) {
         ],
         |_, kind, event| {
             if SHOULD_STOP.load(Ordering::SeqCst) {
+                CFRunLoop::get_current().stop();
                 return None;
             }
             if matches!(
                 kind,
                 CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
             ) {
+                reason.set(if matches!(kind, CGEventType::TapDisabledByTimeout) {
+                    Exit::Timeout
+                } else {
+                    Exit::UserDisabled
+                });
                 CFRunLoop::get_current().stop();
                 return None;
             }
@@ -91,25 +127,32 @@ fn listen(app: &tauri::AppHandle) {
             None
         },
     ) else {
-        return;
+        return Exit::CreateFailed;
     };
     let Ok(source) = tap.mach_port.create_runloop_source(0) else {
-        return;
+        return Exit::RunLoopFailed;
     };
     let current = CFRunLoop::get_current();
-    current.add_source(&source, unsafe { kCFRunLoopCommonModes });
     if let Ok(mut slot) = RUNLOOP.lock() {
         if SHOULD_STOP.load(Ordering::SeqCst) {
-            return;
+            return Exit::Stopped;
         }
         *slot = Some(CFRunLoop::get_current());
+    } else {
+        return Exit::RunLoopFailed;
     }
+    current.add_source(&source, unsafe { kCFRunLoopCommonModes });
     tap.enable();
+    IS_LISTENING.store(true, Ordering::SeqCst);
+    log::info!("[Keyhook] Listener ready, epoch={}", shortcut_epoch());
     emit_listen_state(app, true);
     CFRunLoop::run_current();
+    // Remove the old source before dropping its callback or retrying on this thread.
+    current.remove_source(&source, unsafe { kCFRunLoopCommonModes });
     if let Ok(mut slot) = RUNLOOP.lock() {
         *slot = None;
     }
+    reason.get()
 }
 
 pub fn stop_hook_thread() {

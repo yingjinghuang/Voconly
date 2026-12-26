@@ -5,7 +5,7 @@ It keeps Voconly's local-first voice typing workflow and extends it with a produ
 
 > Current primary platform: **Windows 10 / 11 (x64)**
 >
-> **Mac preview 0.9.2** for Apple Silicon, macOS 15+. This Personal build uses a transcription API and optional Codex or API polishing. See the [installation and local build guide](macOS-Installation-Guide.md).
+> **[Mac preview 0.9.3](https://github.com/yingjinghuang/Voconly/releases/tag/macos-v0.9.3)** for Apple Silicon, macOS 15+. This Personal build uses a transcription API and optional Codex or API polishing. See the [installation and local build guide](macOS-Installation-Guide.md).
 
 **[Download the latest Windows installer](https://github.com/yingjinghuang/Voconly/releases/latest)**
 

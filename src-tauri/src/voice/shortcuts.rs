@@ -25,6 +25,7 @@ pub(super) struct Matcher {
     held: HashSet<String>,
     pending: Option<(String, Press)>,
     recent: HashMap<String, Instant>,
+    hook_epoch: u64,
 }
 
 fn normalize(key: &str) -> String {
@@ -71,6 +72,16 @@ fn normalize(key: &str) -> String {
 }
 
 impl Matcher {
+    /// Do not keep a key held, or fire a pending chord, across listener loss.
+    pub fn sync_hook_epoch(&mut self, epoch: u64) {
+        if self.hook_epoch != epoch {
+            self.held.clear();
+            self.pending = None;
+            self.recent.clear();
+            self.hook_epoch = epoch;
+        }
+    }
+
     pub fn new(bindings: Vec<(String, String)>) -> Self {
         let mut next = Self::default();
         for (scene, shortcut) in bindings {
@@ -162,6 +173,36 @@ impl Matcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn listener_recovery_discards_lost_releases_and_pending_chords() {
+        let now = Instant::now();
+        let mut m = Matcher::new(vec![("a".into(), "RightOption".into())]);
+        m.sync_hook_epoch(1);
+        assert!(m.key("RightOption", true, now).press.is_some());
+        // The release was lost while the tap was disabled.
+        m.sync_hook_epoch(2);
+        assert!(m.key("RightOption", true, now + BOUNCE).press.is_some());
+
+        let mut m = Matcher::new(vec![
+            ("a".into(), "RightOption".into()),
+            ("b".into(), "RightOption+Period".into()),
+        ]);
+        m.sync_hook_epoch(1);
+        assert!(m.key("RightOption", true, now).wake.is_some());
+        m.sync_hook_epoch(2);
+        assert!(m.expire(now + CHORD).is_none());
+        assert!(m.key("Period", true, now + CHORD).press.is_none());
+    }
+
+    #[test]
+    fn unchanged_listener_preserves_held_keys_and_repeat_protection() {
+        let now = Instant::now();
+        let mut m = Matcher::new(vec![("a".into(), "RightOption".into())]);
+        m.sync_hook_epoch(1);
+        assert!(m.key("RightOption", true, now).press.is_some());
+        m.sync_hook_epoch(1);
+        assert!(m.key("RightOption", true, now + BOUNCE).press.is_none());
+    }
     #[derive(serde::Deserialize)]
     struct Trace {
         name: String,

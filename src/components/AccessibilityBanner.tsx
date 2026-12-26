@@ -26,7 +26,7 @@ export default function AccessibilityBanner({ mode, onAuthorize, onDismiss }: Ac
           onClick={onAuthorize}
           className="rounded-lg bg-amber-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-amber-700"
         >
-          {t('accessibility.authorize')}
+          {t(mode === 'keyhook' ? 'accessibility.retryKeyhook' : 'accessibility.authorize')}
         </button>
         <button
           onClick={onDismiss}

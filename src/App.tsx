@@ -22,7 +22,6 @@ import { useSceneShortcuts } from './hooks/useShortcut';
 import { useRecorder } from './hooks/useRecorder';
 import MemoryErrorDialog from './components/MemoryErrorDialog';
 import SegmentRecovery, { type PendingDictation, type RecoveryView } from './components/SegmentRecovery';
-import PermissionRestartDialog from './components/PermissionRestartDialog';
 import {
   initPerformanceCache,
   initLlmPerformanceCache,
@@ -262,9 +261,6 @@ function App() {
     availableMemory: '',
   });
 
-  // Permission restart dialog state
-  const [showPermissionRestartDialog, setShowPermissionRestartDialog] = useState(false);
-
   const [pendingDictations, setPendingDictations] = useState<PendingDictation[]>([]);
   const [deliveryRecoveries, setDeliveryRecoveries] = useState<Array<{
     text: string;
@@ -465,8 +461,6 @@ function App() {
         const granted = await checkAccessibilityPermission();
         if (granted) {
           setShowAccessibilityBanner(false);
-          // 显示重启对话框
-          setShowPermissionRestartDialog(true);
           // 辅助功能已授权，尝试重启键盘监听
           try {
             const { commands } = await import('@tauri-keyhook');
@@ -490,8 +484,7 @@ function App() {
           if (!isListening) {
             log.info('Window focused, trying to restart keyhook');
             await commands.startListen();
-            // 如果启动成功，显示重启对话框
-            setShowPermissionRestartDialog(true);
+            // startListen schedules a worker. Only listen-started confirms readiness.
           }
         } catch (err) {
           log.error(`Failed to restart keyhook: ${err}`);
@@ -2338,14 +2331,6 @@ function App() {
         }}
       />
 
-      {/* Permission Restart Dialog */}
-      <PermissionRestartDialog
-        visible={showPermissionRestartDialog}
-        onClose={() => {
-          setShowPermissionRestartDialog(false);
-        }}
-      />
-
       {/* Accessibility Permission Banner (macOS only) */}
       {showAccessibilityBanner && (
         <AccessibilityBanner
@@ -2354,7 +2339,7 @@ function App() {
             // 打开系统设置让用户授权
             await requestAccessibilityPermission();
             // 用户将在系统设置中授权，返回应用后会触发窗口焦点事件
-            // 焦点事件会检查权限状态并显示重启对话框
+            // 焦点事件会重新检查权限，监听成功事件再清除提示。
           }}
           onDismiss={() => setShowAccessibilityBanner(false)}
         />
@@ -2369,9 +2354,9 @@ function App() {
             try {
               const { commands } = await import('@tauri-keyhook');
               await commands.startListen();
-              log.info('Keyhook restarted after requesting input monitoring');
+              log.info('Requested keyhook restart after input monitoring check');
               // 用户将在系统设置中授权，返回应用后会触发窗口焦点事件
-              // 焦点事件会检查权限状态并显示重启对话框
+              // 由 listen-started 确认监听已经恢复。
             } catch (err) {
               log.error(`Failed to restart keyhook: ${err}`);
             }
