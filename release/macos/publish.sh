@@ -6,14 +6,21 @@ version="$(python3 -c 'import json; print(json.load(open("release-artifacts/BUIL
 tag="macos-v$version"
 test "$GITHUB_REPOSITORY" = yingjinghuang/Voconly
 test "$GITHUB_REF" = refs/heads/main
+export VOCONLY_BUILD_SHA="${VOCONLY_BUILD_SHA:-$GITHUB_SHA}"
+export VOCONLY_BUILD_RUN="${VOCONLY_BUILD_RUN:-$GITHUB_RUN_ID}"
+[[ "$VOCONLY_BUILD_SHA" =~ ^[a-f0-9]{40}$ ]]
+[[ "$VOCONLY_BUILD_RUN" =~ ^[0-9]+$ ]]
+# A publish-only recovery may reuse a completed build, never unverified bytes.
+test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VOCONLY_BUILD_RUN" --jq '.head_sha')" = "$VOCONLY_BUILD_SHA"
+test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VOCONLY_BUILD_RUN/jobs?filter=latest" --jq '[.jobs[] | select(.name == "build" and .conclusion == "success")] | length')" = 1
 python3 - <<'PY'
 import json, os, pathlib, re
 root = pathlib.Path('.')
 info = json.loads((root/'release-artifacts/BUILDINFO.json').read_text())
 version = re.search(r'(?m)^version = "([0-9.]+)"', (root/'src-tauri/Cargo.toml').read_text())[1]
 assert info['version'] == version
-assert info['source_commit'] == os.environ['GITHUB_SHA']
-assert info['workflow_run'] == os.environ['GITHUB_RUN_ID']
+assert info['source_commit'] == os.environ['VOCONLY_BUILD_SHA']
+assert info['workflow_run'] == os.environ['VOCONLY_BUILD_RUN']
 assert info['target'] == 'aarch64-apple-darwin'
 expected = {'BUILDINFO.json', 'SHA256SUMS.txt', f'Voconly_{version}_aarch64.dmg', f'Voconly-Personal-{version}-macOS-arm64.zip'}
 assert {p.name for p in (root/'release-artifacts').iterdir()} == expected
@@ -25,21 +32,20 @@ if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null 
   echo "Release already exists: $tag. Choose a new version." >&2
   exit 1
 fi
-existing="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null || true)"
-if [[ -n "$existing" ]]; then
-  test "$existing" = "$GITHUB_SHA"
+if existing="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null)"; then
+  test "$existing" = "$VOCONLY_BUILD_SHA"
 else
-  gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+  gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$VOCONLY_BUILD_SHA" >/dev/null
 fi
 verify_tag() {
-  test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')" = "$GITHUB_SHA"
+  test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')" = "$VOCONLY_BUILD_SHA"
 }
 verify_tag
 notes_file="$(mktemp)"
 trap 'rm -f "$notes_file"' EXIT
 cat "release/macos/$tag.md" > "$notes_file"
 printf '\nSource commit: https://github.com/%s/commit/%s\nBuild: https://github.com/%s/actions/runs/%s\n' \
-  "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$notes_file"
+  "$GITHUB_REPOSITORY" "$VOCONLY_BUILD_SHA" "$GITHUB_REPOSITORY" "$VOCONLY_BUILD_RUN" >> "$notes_file"
 gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --latest=false \
   --title "Voconly Personal $version for macOS (Apple Silicon)" --notes-file "$notes_file" \
   "release-artifacts/Voconly_${version}_aarch64.dmg" \
